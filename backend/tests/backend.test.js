@@ -1,0 +1,520 @@
+import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import WebSocket from 'ws';
+
+const execFileAsync = promisify(execFile);
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const backendRoot = path.resolve(__dirname, '..');
+
+let tempDir;
+let tempDbPath;
+let serverProc;
+let baseUrl;
+let wsUrl;
+let testPort;
+
+// Ephemeral per-run test secrets generated at runtime (never hardcoded)
+const adminUsername = 'test_admin';
+const adminPassword = `Adm-${crypto.randomBytes(12).toString('hex')}`;
+const nurseUsername = 'test_nurse';
+const nursePassword = `Nrs-${crypto.randomBytes(12).toString('hex')}`;
+const jwtSecret = crypto.randomBytes(32).toString('hex');
+const gatewayIngestKey = crypto.randomBytes(24).toString('hex');
+
+async function request(urlPath, { method = 'GET', token = null, headers = {}, body = undefined } = {}) {
+  const reqHeaders = { ...headers };
+  if (token) {
+    reqHeaders.Authorization = `Bearer ${token}`;
+  }
+  if (body !== undefined) {
+    reqHeaders['Content-Type'] = 'application/json';
+  }
+  const res = await fetch(`${baseUrl}${urlPath}`, {
+    method,
+    headers: reqHeaders,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  const json = text ? JSON.parse(text) : null;
+  return { status: res.status, json, raw: text };
+}
+
+before(async () => {
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-ward-test-'));
+  tempDbPath = path.join(tempDir, 'test_sentinel.db');
+  testPort = 3400 + Math.floor(Math.random() * 500);
+  baseUrl = `http://127.0.0.1:${testPort}`;
+  wsUrl = `ws://127.0.0.1:${testPort}/ws`;
+
+  const childEnv = {
+    ...process.env,
+    NODE_ENV: 'test',
+    HOST: '127.0.0.1',
+    PORT: String(testPort),
+    DATABASE_PATH: tempDbPath,
+    JWT_SECRET: jwtSecret,
+    JWT_EXPIRES_IN: '1h',
+    TELEMETRY_STALE_SECONDS: '30',
+    CORS_ORIGIN: 'http://localhost:5173',
+  };
+
+  // Bootstrap initial admin via CLI helper against temporary DB
+  await execFileAsync(process.execPath, ['src/db/createAdmin.js'], {
+    cwd: backendRoot,
+    env: {
+      ...childEnv,
+      ADMIN_USERNAME: adminUsername,
+      ADMIN_PASSWORD: adminPassword,
+      ADMIN_FULL_NAME: 'Test Administrator',
+      ADMIN_EMAIL: 'admin@test.local',
+    },
+  });
+
+  // Start backend server
+  serverProc = spawn(process.execPath, ['src/server.js'], {
+    cwd: backendRoot,
+    env: childEnv,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  await new Promise((resolve, reject) => {
+    let stdout = '';
+    let stderr = '';
+    serverProc.stdout.on('data', (chunk) => {
+      stdout += chunk.toString();
+      if (stdout.includes('listening on')) resolve();
+    });
+    serverProc.stderr.on('data', (chunk) => {
+      stderr += chunk.toString();
+    });
+    serverProc.on('exit', (code) => {
+      reject(new Error(`Server exited early (${code}): ${stderr}`));
+    });
+    setTimeout(() => reject(new Error(`Server startup timeout. stderr=${stderr}`)), 8000);
+  });
+});
+
+after(async () => {
+  if (serverProc && !serverProc.killed) {
+    serverProc.kill('SIGTERM');
+    await new Promise((resolve) => serverProc.on('exit', resolve));
+  }
+  if (tempDir && fs.existsSync(tempDir)) {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('End-to-end backend auth, RBAC, CRUD, telemetry, clinical logic, alerts, audit, and WebSocket events', async () => {
+  // 1 & 2. Database connection and migration status
+  const health = await request('/api/health');
+  assert.equal(health.status, 200);
+  assert.equal(health.json.ok, true);
+  assert.equal(health.json.database.connected, true);
+  assert.equal(health.json.database.foreignKeysEnabled, true);
+  assert.equal(health.json.database.appliedMigrationsCount, 2);
+  assert.equal(health.json.database.latestMigration, '002_auth_token_revocations.sql');
+
+  // 5. Invalid login rejection
+  const badLogin = await request('/api/auth/login', {
+    method: 'POST',
+    body: { username: adminUsername, password: 'wrong-password' },
+  });
+  assert.equal(badLogin.status, 401);
+  assert.equal(badLogin.json.error.code, 'INVALID_CREDENTIALS');
+
+  // 6. Unauthenticated /api/auth/me rejection
+  const unauthMe = await request('/api/auth/me');
+  assert.equal(unauthMe.status, 401);
+
+  // 4. Admin login success & no secret leakage
+  const adminLogin = await request('/api/auth/login', {
+    method: 'POST',
+    body: { username: adminUsername, password: adminPassword },
+  });
+  assert.equal(adminLogin.status, 200);
+  assert.ok(adminLogin.json.token);
+  assert.equal(adminLogin.json.user.role, 'admin');
+  assert.equal('password_hash' in adminLogin.json.user, false);
+  assert.equal('passwordHash' in adminLogin.json.user, false);
+  const adminToken = adminLogin.json.token;
+
+  // 6. Authenticated /api/auth/me
+  const adminMe = await request('/api/auth/me', { token: adminToken });
+  assert.equal(adminMe.status, 200);
+  assert.equal(adminMe.json.user.username, adminUsername);
+
+  // 3. Admin creates nurse user
+  const createNurse = await request('/api/users', {
+    method: 'POST',
+    token: adminToken,
+    body: {
+      username: nurseUsername,
+      fullName: 'Test Ward Nurse',
+      email: 'nurse@test.local',
+      password: nursePassword,
+      role: 'nurse',
+    },
+  });
+  assert.equal(createNurse.status, 201);
+  assert.equal(createNurse.json.user.role, 'nurse');
+  assert.equal(createNurse.raw.includes(nursePassword), false);
+  assert.equal('password_hash' in createNurse.json.user, false);
+  const nurseUserId = createNurse.json.user.id;
+
+  // Nurse login
+  const nurseLogin = await request('/api/auth/login', {
+    method: 'POST',
+    body: { username: nurseUsername, password: nursePassword },
+  });
+  assert.equal(nurseLogin.status, 200);
+  const nurseToken = nurseLogin.json.token;
+
+  // 7. Role protection: nurse cannot access admin user creation or device registration
+  const nurseCreateUserDenied = await request('/api/users', {
+    method: 'POST',
+    token: nurseToken,
+    body: {
+      username: 'blocked_user',
+      fullName: 'Blocked',
+      password: 'StrongPassword123',
+      role: 'nurse',
+    },
+  });
+  assert.equal(nurseCreateUserDenied.status, 403);
+  assert.equal(nurseCreateUserDenied.json.error.code, 'FORBIDDEN_ROLE');
+
+  const nurseRegisterDeviceDenied = await request('/api/devices', {
+    method: 'POST',
+    token: nurseToken,
+    body: {
+      deviceUid: 'ESP32-DENIED',
+      deviceName: 'Denied',
+      deviceType: 'esp32_gateway',
+    },
+  });
+  assert.equal(nurseRegisterDeviceDenied.status, 403);
+
+  // Admin registers ESP32 gateway + Arduino Pro Mini node (ingest key never exposed)
+  const gwRes = await request('/api/devices', {
+    method: 'POST',
+    token: adminToken,
+    body: {
+      deviceUid: 'ESP32-GW-01',
+      deviceName: 'Ward A Gateway',
+      deviceType: 'esp32_gateway',
+      firmwareVersion: '1.0.0',
+      ingestKey: gatewayIngestKey,
+    },
+  });
+  assert.equal(gwRes.status, 201);
+  assert.equal(gwRes.json.device.hasIngestKey, true);
+  assert.equal(gwRes.raw.includes(gatewayIngestKey), false);
+  assert.equal('ingest_key_hash' in gwRes.json.device, false);
+  const gatewayId = gwRes.json.device.id;
+
+  const nodeRes = await request('/api/devices', {
+    method: 'POST',
+    token: adminToken,
+    body: {
+      deviceUid: 'NODE-PM-01',
+      deviceName: 'Bed A-01 Sensor Node',
+      deviceType: 'pro_mini_node',
+      parentGatewayId: gatewayId,
+      firmwareVersion: '1.0.0',
+    },
+  });
+  assert.equal(nodeRes.status, 201);
+  const nodeId = nodeRes.json.device.id;
+
+  // Nurse can list devices safely
+  const devicesList = await request('/api/devices', { token: nurseToken });
+  assert.equal(devicesList.status, 200);
+  assert.equal(devicesList.json.devices.length, 2);
+  assert.equal(devicesList.raw.includes(gatewayIngestKey), false);
+
+  // 8. Patient CRUD
+  const createPatientRes = await request('/api/patients', {
+    method: 'POST',
+    token: nurseToken,
+    body: {
+      patientCode: 'PAT-1001',
+      fullName: 'Test Patient Alpha',
+      ward: 'Ward A',
+      bedNumber: 'A-01',
+      assignedDeviceId: nodeId,
+      notes: 'Initial observation',
+    },
+  });
+  assert.equal(createPatientRes.status, 201);
+  const patientId = createPatientRes.json.patient.id;
+
+  const getPatientRes = await request(`/api/patients/${patientId}`, { token: nurseToken });
+  assert.equal(getPatientRes.status, 200);
+  assert.equal(getPatientRes.json.patient.assignedDevice.deviceUid, 'NODE-PM-01');
+
+  const patchPatientRes = await request(`/api/patients/${patientId}`, {
+    method: 'PATCH',
+    token: nurseToken,
+    body: { bedNumber: 'A-02', notes: 'Moved to bed A-02' },
+  });
+  assert.equal(patchPatientRes.status, 200);
+  assert.equal(patchPatientRes.json.patient.bedNumber, 'A-02');
+
+  // 18. Invalid request rejection
+  const badPatientId = await request('/api/patients/not-an-id', { token: nurseToken });
+  assert.equal(badPatientId.status, 400);
+  assert.equal(badPatientId.json.error.code, 'VALIDATION_ERROR');
+
+  const badLimit = await request('/api/vitals?limit=9999', { token: nurseToken });
+  assert.equal(badLimit.status, 400);
+
+  const badDateRange = await request('/api/activity?from=not-a-date', { token: nurseToken });
+  assert.equal(badDateRange.status, 400);
+
+  // 13. Device authentication rejection checks
+  const noDeviceToken = await request('/api/telemetry/ingest', {
+    method: 'POST',
+    body: { gatewayUid: 'ESP32-GW-01', nodeUid: 'NODE-PM-01', heartRate: 72, spo2: 98 },
+  });
+  assert.equal(noDeviceToken.status, 401);
+
+  const wrongDeviceToken = await request('/api/telemetry/ingest', {
+    method: 'POST',
+    headers: { 'X-Device-Token': 'wrong-token' },
+    body: { gatewayUid: 'ESP32-GW-01', nodeUid: 'NODE-PM-01', heartRate: 72, spo2: 98 },
+  });
+  assert.equal(wrongDeviceToken.status, 401);
+
+  const unknownGateway = await request('/api/telemetry/ingest', {
+    method: 'POST',
+    headers: { 'X-Device-Token': gatewayIngestKey },
+    body: { gatewayUid: 'ESP32-UNKNOWN', nodeUid: 'NODE-PM-01', heartRate: 72, spo2: 98 },
+  });
+  assert.equal(unknownGateway.status, 401);
+
+  // 14. Telemetry validation rejection checks
+  const invalidVitalRange = await request('/api/telemetry/ingest', {
+    method: 'POST',
+    headers: { 'X-Device-Token': gatewayIngestKey },
+    body: { gatewayUid: 'ESP32-GW-01', nodeUid: 'NODE-PM-01', heartRate: 450, spo2: 98 },
+  });
+  assert.equal(invalidVitalRange.status, 400);
+
+  const unknownPatient = await request('/api/telemetry/ingest', {
+    method: 'POST',
+    headers: { 'X-Device-Token': gatewayIngestKey },
+    body: { gatewayUid: 'ESP32-GW-01', patientId: 99999, heartRate: 75, spo2: 98 },
+  });
+  assert.equal(unknownPatient.status, 404);
+
+  // 17. Connect WebSocket client to capture live events
+  const wsEvents = [];
+  const ws = new WebSocket(wsUrl);
+  await new Promise((resolve, reject) => {
+    ws.on('open', resolve);
+    ws.on('error', reject);
+  });
+  ws.on('message', (data) => {
+    wsEvents.push(JSON.parse(data.toString()));
+  });
+
+  // 15. Normal telemetry ingestion
+  const normalIngest = await request('/api/telemetry/ingest', {
+    method: 'POST',
+    headers: { 'X-Device-Token': gatewayIngestKey },
+    body: {
+      gatewayUid: 'ESP32-GW-01',
+      nodeUid: 'NODE-PM-01',
+      heartRate: 76,
+      spo2: 98,
+      signalQuality: 95,
+    },
+  });
+  assert.equal(normalIngest.status, 201);
+  assert.equal(normalIngest.json.vital.clinicalStatus, 'normal');
+  assert.equal(normalIngest.json.triggeredAlerts.length, 0);
+
+  // 15 & 16. Abnormal telemetry ingestion (HR < 50 & SpO2 < 92, plus HR > 100) triggers critical alerts
+  const abnormalIngest = await request('/api/telemetry/ingest', {
+    method: 'POST',
+    headers: { 'X-Device-Token': gatewayIngestKey },
+    body: {
+      gatewayUid: 'ESP32-GW-01',
+      nodeUid: 'NODE-PM-01',
+      heartRate: 44,
+      spo2: 88,
+      signalQuality: 90,
+    },
+  });
+  assert.equal(abnormalIngest.status, 201);
+  assert.equal(abnormalIngest.json.vital.clinicalStatus, 'abnormal');
+  assert.equal(abnormalIngest.json.triggeredAlerts.length, 2);
+  const alertTypes = abnormalIngest.json.triggeredAlerts.map((a) => a.alertType).sort();
+  assert.deepEqual(alertTypes, ['heart_rate_low', 'spo2_low']);
+
+  const highHrIngest = await request('/api/telemetry/ingest', {
+    method: 'POST',
+    headers: { 'X-Device-Token': gatewayIngestKey },
+    body: {
+      gatewayUid: 'ESP32-GW-01',
+      nodeUid: 'NODE-PM-01',
+      heartRate: 118,
+      spo2: 96,
+      signalQuality: 92,
+    },
+  });
+  assert.equal(highHrIngest.status, 201);
+  assert.equal(highHrIngest.json.vital.clinicalStatus, 'abnormal');
+  assert.equal(highHrIngest.json.triggeredAlerts.length, 1);
+  assert.equal(highHrIngest.json.triggeredAlerts[0].alertType, 'heart_rate_high');
+
+  // Missing/stale telemetry must NOT be treated as normal
+  const missingIngest = await request('/api/telemetry/ingest', {
+    method: 'POST',
+    headers: { 'X-Device-Token': gatewayIngestKey },
+    body: {
+      gatewayUid: 'ESP32-GW-01',
+      nodeUid: 'NODE-PM-01',
+      heartRate: null,
+      spo2: 97,
+    },
+  });
+  assert.equal(missingIngest.status, 201);
+  assert.equal(missingIngest.json.vital.telemetryStatus, 'partial');
+  assert.equal(missingIngest.json.vital.clinicalStatus, 'unknown');
+  assert.notEqual(missingIngest.json.vital.clinicalStatus, 'normal');
+
+  const staleIngest = await request('/api/telemetry/ingest', {
+    method: 'POST',
+    headers: { 'X-Device-Token': gatewayIngestKey },
+    body: {
+      gatewayUid: 'ESP32-GW-01',
+      nodeUid: 'NODE-PM-01',
+      heartRate: 74,
+      spo2: 98,
+      recordedAt: new Date(Date.now() - 120_000).toISOString(),
+    },
+  });
+  assert.equal(staleIngest.status, 201);
+  assert.equal(staleIngest.json.vital.telemetryStatus, 'stale');
+  assert.equal(staleIngest.json.vital.clinicalStatus, 'unknown');
+
+  // 9. Vital history retrieval
+  const patientVitals = await request(`/api/patients/${patientId}/vitals?limit=10`, {
+    token: nurseToken,
+  });
+  assert.equal(patientVitals.status, 200);
+  assert.equal(patientVitals.json.vitals.length, 5);
+
+  const filteredVitals = await request('/api/vitals?clinicalStatus=abnormal&limit=10', {
+    token: nurseToken,
+  });
+  assert.equal(filteredVitals.status, 200);
+  assert.equal(filteredVitals.json.vitals.length, 2);
+
+  // 10 & 11. Alert acknowledgement and resolution
+  const alertsRes = await request(`/api/alerts?patientId=${patientId}&status=active`, {
+    token: nurseToken,
+  });
+  assert.equal(alertsRes.status, 200);
+  assert.ok(alertsRes.json.alerts.length >= 2);
+  const targetAlertId = alertsRes.json.alerts[0].id;
+
+  const ackRes = await request(`/api/alerts/${targetAlertId}/acknowledge`, {
+    method: 'POST',
+    token: nurseToken,
+    body: { note: 'Nurse checking bedside monitor' },
+  });
+  assert.equal(ackRes.status, 200);
+  assert.equal(ackRes.json.alert.status, 'acknowledged');
+  assert.equal(ackRes.json.alert.acknowledgedBy, nurseUserId);
+
+  const resolveRes = await request(`/api/alerts/${targetAlertId}/resolve`, {
+    method: 'POST',
+    token: nurseToken,
+    body: { note: 'Patient stabilized and sensor repositioned' },
+  });
+  assert.equal(resolveRes.status, 200);
+  assert.equal(resolveRes.json.alert.status, 'resolved');
+  assert.equal(resolveRes.json.alert.resolvedBy, nurseUserId);
+
+  // Update device status as admin -> emits device_status WS event
+  const devPatchRes = await request(`/api/devices/${nodeId}`, {
+    method: 'PATCH',
+    token: adminToken,
+    body: { status: 'maintenance' },
+  });
+  assert.equal(devPatchRes.status, 200);
+
+  // Allow brief tick for WebSocket delivery
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  ws.close();
+
+  // 17. Verify all WebSocket event types arrived
+  const receivedTypes = new Set(wsEvents.map((e) => e.type));
+  assert.equal(receivedTypes.has('connection_ack'), true);
+  assert.equal(receivedTypes.has('vitals_update'), true);
+  assert.equal(receivedTypes.has('critical_alarm'), true);
+  assert.equal(receivedTypes.has('alarm_acknowledged'), true);
+  assert.equal(receivedTypes.has('alarm_resolved'), true);
+  assert.equal(receivedTypes.has('device_status'), true);
+
+  // 12 & 19. Verify persistent nurse_activity audit logs & zero secret leakage
+  const activityRes = await request('/api/activity?limit=50', { token: nurseToken });
+  assert.equal(activityRes.status, 200);
+  const actions = new Set(activityRes.json.activity.map((a) => a.action));
+  assert.equal(actions.has('login'), true);
+  assert.equal(actions.has('patient_created'), true);
+  assert.equal(actions.has('patient_updated'), true);
+  assert.equal(actions.has('alert_acknowledged'), true);
+  assert.equal(actions.has('alert_resolved'), true);
+  assert.equal(actions.has('device_registered'), true);
+  assert.equal(actions.has('telemetry_alert_triggered'), true);
+  assert.equal(activityRes.raw.includes(adminPassword), false);
+  assert.equal(activityRes.raw.includes(nursePassword), false);
+  assert.equal(activityRes.raw.includes(gatewayIngestKey), false);
+  assert.equal(activityRes.raw.includes(jwtSecret), false);
+
+  // Patient status change (discharge)
+  const dischargeRes = await request(`/api/patients/${patientId}/status`, {
+    method: 'PATCH',
+    token: nurseToken,
+    body: { status: 'discharged' },
+  });
+  assert.equal(dischargeRes.status, 200);
+  assert.equal(dischargeRes.json.patient.status, 'discharged');
+
+  // 5 & 6. Logout revokes token immediately & inactive users are rejected
+  const logoutRes = await request('/api/auth/logout', {
+    method: 'POST',
+    token: nurseToken,
+  });
+  assert.equal(logoutRes.status, 200);
+
+  const revokedMeRes = await request('/api/auth/me', { token: nurseToken });
+  assert.equal(revokedMeRes.status, 401);
+  assert.equal(revokedMeRes.json.error.code, 'TOKEN_REVOKED');
+
+  const deactivateRes = await request(`/api/users/${nurseUserId}/status`, {
+    method: 'PATCH',
+    token: adminToken,
+    body: { isActive: false },
+  });
+  assert.equal(deactivateRes.status, 200);
+  assert.equal(deactivateRes.json.user.isActive, false);
+
+  const inactiveLoginRes = await request('/api/auth/login', {
+    method: 'POST',
+    body: { username: nurseUsername, password: nursePassword },
+  });
+  assert.equal(inactiveLoginRes.status, 403);
+  assert.equal(inactiveLoginRes.json.error.code, 'USER_INACTIVE');
+});

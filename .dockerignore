@@ -1,0 +1,13 @@
+.git
+.env
+.env.*
+backend/.env
+backend/.env.*
+backend/node_modules
+backend/tests
+database/data
+web
+mobile
+firmware
+docs
+*.md

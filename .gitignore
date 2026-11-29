@@ -1,0 +1,36 @@
+# Environment & secrets (never commit real credentials)
+.env
+.env.*
+!.env.example
+
+# Node.js
+node_modules/
+npm-debug.log*
+
+# SQLite database runtime files
+database/data/*.db
+database/data/*.db-shm
+database/data/*.db-wal
+database/data/*.sqlite
+database/data/*.sqlite3
+
+# Web build artifacts
+web/dist/
+web/build/
+
+# Flutter / Mobile build artifacts
+mobile/.dart_tool/
+mobile/build/
+mobile/.flutter-plugins
+mobile/.flutter-plugins-dependencies
+
+# Firmware build & IDE artifacts
+firmware/**/.pio/
+firmware/**/build/
+firmware/**/secrets.h
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
