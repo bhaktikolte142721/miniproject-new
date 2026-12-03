@@ -59,32 +59,36 @@ export function LoginPage() {
       >
         {/* Warm cream left region */}
         <path
-          d="M0,0 L565,0 C640,140 692,235 640,395 C602,510 662,648 708,810 L0,810 Z"
-          fill="#f6f0e8"
+          d="M0,0 L540,0 C635,120 688,245 636,410 C596,535 660,670 726,810 L0,810 Z"
+          fill="#f7f0e6"
         />
-        {/* Sweeping golden-amber S-curve accent ribbon */}
+        {/* Sweeping mustard-yellow S-curve divider ribbon */}
         <path
-          d="M542,0 L588,0 C665,140 715,245 662,400 C622,516 688,650 742,810 L692,810 C642,648 585,510 622,392 C670,240 618,140 542,0 Z"
-          fill="#f0b237"
+          d="M522,0 L586,0 C676,125 724,250 668,416 C626,542 694,672 764,810 L706,810 C642,670 578,535 618,408 C670,245 616,122 522,0 Z"
+          fill="#f2b334"
         />
-        {/* Bottom-left deep navy-teal corner wave */}
+        {/* Bottom-left deep navy corner wave */}
         <path
-          d="M0,715 C120,730 225,792 435,810 L0,810 Z"
-          fill="#0e2937"
+          d="M0,692 C142,718 258,782 430,810 L0,810 Z"
+          fill="#0d243a"
         />
         {/* Bottom-left ECG pulse accent line */}
         <polyline
-          points="0,762 28,762 36,742 44,782 53,722 61,772 68,762 128,762 178,770"
+          points="0,754 24,754 32,732 41,778 50,710 59,768 67,754 134,754 196,766"
           fill="none"
-          stroke="#f0b237"
+          stroke="#f2b334"
           strokeWidth="2.4"
           strokeLinecap="round"
           strokeLinejoin="round"
         />
-        {/* Bottom-right golden-amber sweeping ribbon */}
+        {/* Bottom-right mustard ribbon over deep navy under-corner */}
         <path
-          d="M930,810 C1120,785 1295,742 1440,670 L1440,810 Z"
-          fill="#f0b237"
+          d="M910,810 C1105,786 1285,738 1440,654 L1440,810 Z"
+          fill="#f2b334"
+        />
+        <path
+          d="M1070,810 C1215,792 1345,762 1440,716 L1440,810 Z"
+          fill="#081828"
         />
       </svg>
 
@@ -213,16 +217,16 @@ export function LoginPage() {
                 <svg viewBox="0 0 28 32" width="24" height="27">
                   <path
                     d="M14 2L3 6.5V15c0 7.1 4.7 13.4 11 15.2C20.3 28.4 25 22.1 25 15V6.5L14 2z"
-                    fill="#e4ede5"
-                    stroke="#6b8f74"
+                    fill="#dce6de"
+                    stroke="#6f8d77"
                     strokeWidth="2"
                     strokeLinejoin="round"
                   />
-                  <rect x="9.5" y="14.5" width="9" height="6.5" rx="1.4" fill="#5e8267" />
+                  <rect x="9.5" y="14.5" width="9" height="6.5" rx="1.4" fill="#3f6249" />
                   <path
                     d="M11.4 14.5V12.6a2.6 2.6 0 0 1 5.2 0v1.9"
                     fill="none"
-                    stroke="#5e8267"
+                    stroke="#3f6249"
                     strokeWidth="1.8"
                     strokeLinecap="round"
                   />

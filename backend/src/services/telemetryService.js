@@ -254,25 +254,31 @@ export function ingestTelemetry(payload, gatewayDevice, { ipAddress = null } = {
     const vitalId = vitalInfo.lastInsertRowid;
     const triggeredAlertIds = [];
     const activeAlertIds = [];
+    const resolvedAlertIds = [];
 
+    // 1. Deduplicate across all open episodes ('active' OR 'acknowledged'):
+    //    never create a duplicate alert or re-trigger alarms while an ongoing episode continues.
     for (const spec of alertSpecs) {
-      const existingActive = db
+      const existingOpen = db
         .prepare(
-          `SELECT id FROM alerts
-           WHERE patient_id = ? AND alert_type = ? AND status = 'active'
+          `SELECT id, status FROM alerts
+           WHERE patient_id = ? AND alert_type = ? AND status IN ('active', 'acknowledged')
            ORDER BY id DESC LIMIT 1`
         )
         .get(patient.id, spec.alertType);
 
-      if (existingActive) {
+      if (existingOpen) {
         db.prepare(
           `UPDATE alerts
            SET vital_reading_id = ?,
                message = ?,
                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
            WHERE id = ?`
-        ).run(vitalId, spec.message, existingActive.id);
-        activeAlertIds.push(existingActive.id);
+        ).run(vitalId, spec.message, existingOpen.id);
+
+        if (existingOpen.status === 'active') {
+          activeAlertIds.push(existingOpen.id);
+        }
       } else {
         const alertInfo = db
           .prepare(
@@ -312,12 +318,75 @@ export function ingestTelemetry(payload, gatewayDevice, { ipAddress = null } = {
       }
     }
 
+    // 2. Clinical recovery: only when fresh valid telemetry arrives, resolve any open
+    //    episodes whose underlying abnormal or stale condition has returned to normal.
+    const isFreshValidTelemetry =
+      storedTelemetryStatus === 'valid' && !evaluation.isStale && !evaluation.isMissing;
+
+    if (isFreshValidTelemetry) {
+      const openAlerts = db
+        .prepare(
+          `SELECT id, alert_type, severity, status
+           FROM alerts
+           WHERE patient_id = ? AND status IN ('active', 'acknowledged')`
+        )
+        .all(patient.id);
+
+      for (const open of openAlerts) {
+        const recovered =
+          open.alert_type === 'telemetry_stale' ||
+          open.alert_type === 'telemetry_missing' ||
+          open.alert_type === 'device_offline'
+            ? true
+            : !evaluation.anomalies.includes(open.alert_type);
+
+        if (!recovered) continue;
+
+        const resolutionNote =
+          open.severity === 'critical'
+            ? 'Auto-resolved: vital returned within configured normal range'
+            : 'Auto-resolved: fresh valid telemetry received';
+
+        db.prepare(
+          `UPDATE alerts
+           SET status = 'resolved',
+               resolved_by = NULL,
+               resolved_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+               resolution_note = ?,
+               updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+           WHERE id = ? AND status IN ('active', 'acknowledged')`
+        ).run(resolutionNote, open.id);
+
+        resolvedAlertIds.push(open.id);
+
+        recordActivity({
+          userId: null,
+          action: 'alert_resolved',
+          entityType: 'alert',
+          patientId: patient.id,
+          alertId: open.id,
+          deviceId: sourceDeviceId,
+          metadata: {
+            autoResolved: true,
+            previousStatus: open.status,
+            alertType: open.alert_type,
+            severity: open.severity,
+            heartRate,
+            spo2,
+            note: resolutionNote,
+          },
+          ipAddress,
+        });
+      }
+    }
+
     return {
       vitalId,
       gatewayStatusChanged,
       nodeStatusChanged,
       triggeredAlertIds,
       activeAlertIds,
+      resolvedAlertIds,
     };
   })();
 
@@ -351,6 +420,7 @@ export function ingestTelemetry(payload, gatewayDevice, { ipAddress = null } = {
 
   const triggeredAlerts = txResult.triggeredAlertIds.map((id) => getAlertById(id));
   const activeAlerts = txResult.activeAlertIds.map((id) => getAlertById(id));
+  const resolvedAlerts = txResult.resolvedAlertIds.map((id) => getAlertById(id));
 
   if (realtime) {
     if (txResult.gatewayStatusChanged) {
@@ -372,6 +442,10 @@ export function ingestTelemetry(payload, gatewayDevice, { ipAddress = null } = {
     for (const alert of triggeredAlerts) {
       realtime.broadcast(REALTIME_EVENTS.CRITICAL_ALARM, { alert });
     }
+
+    for (const alert of resolvedAlerts) {
+      realtime.broadcast(REALTIME_EVENTS.ALARM_RESOLVED, { alert });
+    }
   }
 
   return {
@@ -379,5 +453,6 @@ export function ingestTelemetry(payload, gatewayDevice, { ipAddress = null } = {
     evaluation,
     triggeredAlerts,
     activeAlerts,
+    resolvedAlerts,
   };
 }

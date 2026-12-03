@@ -1,7 +1,9 @@
 import { Router } from 'express';
+import { env } from '../config/env.js';
 import { createActivityRouter } from './activityRoutes.js';
 import { createAlertRouter } from './alertRoutes.js';
 import { createAuthRouter } from './authRoutes.js';
+import { createDevSimulationRouter } from './devSimulationRoutes.js';
 import { createDeviceRouter } from './deviceRoutes.js';
 import { createHealthRouter } from './healthRoutes.js';
 import { createPatientRouter } from './patientRoutes.js';
@@ -21,6 +23,11 @@ export function createApiRouter({ getRealtime, getRealtimeClientCount }) {
   router.use('/activity', createActivityRouter());
   router.use('/devices', createDeviceRouter({ getRealtime }));
   router.use('/telemetry', createTelemetryRouter({ getRealtime }));
+
+  // Development-only simulation endpoint; excluded completely in production
+  if (env.nodeEnv !== 'production' && process.env.ENABLE_DEV_SIMULATION !== 'false') {
+    router.use('/dev/simulation', createDevSimulationRouter({ getRealtime }));
+  }
 
   return router;
 }

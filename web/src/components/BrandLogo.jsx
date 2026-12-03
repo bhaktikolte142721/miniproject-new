@@ -7,14 +7,14 @@ export function BrandLogo({ compact = false }) {
           <path
             d="M36 12 C42 9, 49 12, 52 18"
             fill="none"
-            stroke="#efb034"
+            stroke="#f2b334"
             strokeWidth="3.2"
             strokeLinecap="round"
           />
           <path
             d="M39 5 C48 1, 57 5, 61 14"
             fill="none"
-            stroke="#efb034"
+            stroke="#f2b334"
             strokeWidth="3.2"
             strokeLinecap="round"
           />
@@ -30,7 +30,7 @@ export function BrandLogo({ compact = false }) {
           <polyline
             points="10,27 19,27 22.5,19 26.5,35.5 31,15.5 35,31.5 38,27 45.5,27"
             fill="none"
-            stroke="#efb034"
+            stroke="#f2b334"
             strokeWidth="2.8"
             strokeLinecap="round"
             strokeLinejoin="round"

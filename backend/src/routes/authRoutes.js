@@ -1,13 +1,16 @@
 import { Router } from 'express';
 import { requireAuth } from '../middleware/auth.js';
+import { createLoginRateLimiter } from '../middleware/loginRateLimiter.js';
 import { validateRequest } from '../middleware/validate.js';
 import { authenticateUser, logoutUser } from '../services/authService.js';
 
 export function createAuthRouter() {
   const router = Router();
+  const loginRateLimiter = createLoginRateLimiter();
 
   router.post(
     '/login',
+    loginRateLimiter,
     validateRequest('body', {
       username: { required: true, type: 'string', min: 1, max: 64 },
       password: { required: true, type: 'string', min: 1, max: 256 },

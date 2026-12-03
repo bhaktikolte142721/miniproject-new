@@ -25,6 +25,18 @@ async function main() {
   const db = getDatabase();
   runMigrations(db);
 
+  const existingAdmin = db
+    .prepare("SELECT id, username FROM users WHERE role = 'admin' LIMIT 1")
+    .get();
+
+  if (existingAdmin) {
+    console.error(
+      `[create-admin] Refusing bootstrap: an admin user already exists (username="${existingAdmin.username}", id=${existingAdmin.id}). Use POST /api/users with an admin JWT to provision additional staff.`
+    );
+    process.exitCode = 1;
+    return;
+  }
+
   const user = await createUser({
     username,
     fullName,

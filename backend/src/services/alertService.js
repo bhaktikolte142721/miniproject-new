@@ -1,3 +1,4 @@
+import { evaluateClinicalStatus } from '../config/clinical.js';
 import { getDatabase } from '../db/connection.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { recordActivity } from './activityService.js';
@@ -185,6 +186,41 @@ export function resolveAlert(alertId, { note = null } = {}, actor, realtime = nu
       statusCode: 409,
       code: 'ALERT_ALREADY_RESOLVED',
     });
+  }
+
+  // Prevent falsely resolving an ongoing critical physiological episode while latest vitals remain abnormal
+  if (
+    existing.alert_type === 'heart_rate_high' ||
+    existing.alert_type === 'heart_rate_low' ||
+    existing.alert_type === 'spo2_low'
+  ) {
+    const latestVital = db
+      .prepare(
+        `SELECT heart_rate, spo2, telemetry_status, recorded_at
+         FROM patient_vitals
+         WHERE patient_id = ?
+         ORDER BY recorded_at DESC, id DESC
+         LIMIT 1`
+      )
+      .get(existing.patient_id);
+
+    if (latestVital) {
+      const latestEval = evaluateClinicalStatus({
+        heartRate: latestVital.heart_rate,
+        spo2: latestVital.spo2,
+        telemetryStatus: latestVital.telemetry_status,
+        recordedAt: latestVital.recorded_at,
+      });
+      if (latestEval.anomalies.includes(existing.alert_type)) {
+        throw new AppError(
+          `Cannot resolve alert while ${existing.alert_type.replace(/_/g, ' ')} condition persists. Restore normal vitals before resolving.`,
+          {
+            statusCode: 409,
+            code: 'CONDITION_STILL_ACTIVE',
+          }
+        );
+      }
+    }
   }
 
   const cleanNote = note ? note.trim() : null;

@@ -7,6 +7,9 @@ import { AppError } from '../middleware/errorHandler.js';
 import { recordActivity } from './activityService.js';
 
 const BCRYPT_ROUNDS = 10;
+// Precomputed random hash used when an account is missing so unknown, inactive,
+// and bad-password logins execute comparable bcrypt work without timing leaks.
+const DUMMY_BCRYPT_HASH = bcrypt.hashSync(crypto.randomBytes(32).toString('hex'), BCRYPT_ROUNDS);
 
 function getJwtSecret() {
   const secret = env.auth.jwtSecret || process.env.JWT_SECRET?.trim() || '';
@@ -157,23 +160,11 @@ export async function authenticateUser({ username, password, ipAddress = null })
     )
     .get(username.trim());
 
-  if (!row) {
-    throw new AppError('Invalid username or password', {
-      statusCode: 401,
-      code: 'INVALID_CREDENTIALS',
-    });
-  }
+  const hashToVerify = row ? row.password_hash : DUMMY_BCRYPT_HASH;
+  const passwordValid = await bcrypt.compare(password, hashToVerify);
 
-  if (row.is_active !== 1) {
-    throw new AppError('User account is inactive', {
-      statusCode: 403,
-      code: 'USER_INACTIVE',
-    });
-  }
-
-  const passwordValid = await bcrypt.compare(password, row.password_hash);
-  if (!passwordValid) {
-    throw new AppError('Invalid username or password', {
+  if (!row || !passwordValid || row.is_active !== 1) {
+    throw new AppError('Invalid username or password.', {
       statusCode: 401,
       code: 'INVALID_CREDENTIALS',
     });

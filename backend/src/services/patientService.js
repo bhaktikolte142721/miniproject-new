@@ -148,6 +148,10 @@ function handleSqliteConstraintError(err) {
   throw err;
 }
 
+function escapeSqlLikePattern(value) {
+  return String(value).replace(/[\\%_]/g, '\\$&');
+}
+
 export function listPatients({ status = null, ward = null, search = null, limit = 50, offset = 0 } = {}) {
   const db = getDatabase();
   const conditions = [];
@@ -162,8 +166,10 @@ export function listPatients({ status = null, ward = null, search = null, limit 
     params.push(ward);
   }
   if (search) {
-    conditions.push('(p.full_name LIKE ? OR p.patient_code LIKE ? OR p.bed_number LIKE ?)');
-    const pattern = `%${search}%`;
+    conditions.push(
+      "(p.full_name LIKE ? ESCAPE '\\' OR p.patient_code LIKE ? ESCAPE '\\' OR p.bed_number LIKE ? ESCAPE '\\')"
+    );
+    const pattern = `%${escapeSqlLikePattern(search)}%`;
     params.push(pattern, pattern, pattern);
   }
 

@@ -1,0 +1,6 @@
+# Copy to mobile/android/key.properties (untracked) for local release APK builds.
+# Never commit key.properties, *.jks, or *.keystore files.
+storeFile=
+storePassword=
+keyAlias=
+keyPassword=

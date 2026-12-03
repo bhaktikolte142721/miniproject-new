@@ -2,11 +2,28 @@ import { Router } from 'express';
 import { CLINICAL_THRESHOLDS } from '../config/clinical.js';
 import { env } from '../config/env.js';
 import { checkDatabaseHealth, getDatabase } from '../db/connection.js';
+import { requireAuth, requireRole } from '../middleware/auth.js';
 
 export function createHealthRouter({ getRealtimeClientCount }) {
   const router = Router();
 
+  // Minimal unauthenticated health check for uptime/load-balancer probes
   router.get('/', (_req, res) => {
+    const dbHealth = checkDatabaseHealth();
+    const ok = Boolean(dbHealth.connected);
+
+    res.status(ok ? 200 : 503).json({
+      ok,
+      status: ok ? 'healthy' : 'degraded',
+      service: 'sentinel-ward-backend',
+      database: {
+        connected: ok,
+      },
+    });
+  });
+
+  // Detailed operational diagnostics strictly for authenticated admins
+  router.get('/details', requireAuth, requireRole('admin'), (_req, res) => {
     const dbHealth = checkDatabaseHealth();
     const db = getDatabase();
     const migrations = db
@@ -15,6 +32,7 @@ export function createHealthRouter({ getRealtimeClientCount }) {
 
     res.status(dbHealth.connected ? 200 : 503).json({
       ok: dbHealth.connected,
+      status: dbHealth.connected ? 'healthy' : 'degraded',
       service: 'sentinel-ward-backend',
       environment: env.nodeEnv,
       uptimeSeconds: Math.floor(process.uptime()),

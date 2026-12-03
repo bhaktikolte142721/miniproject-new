@@ -12,7 +12,7 @@ const PREVIEW_ROWS = [
     id: 'ID: P1025',
     hr: '92',
     spo2: '97%',
-    waveColor: '#efb034',
+    waveColor: '#f2b334',
     wavePoints: '0,22 20,22 26,16 32,28 38,7 44,34 50,22 72,22 78,15 84,29 90,9 96,31 102,22 128,22',
   },
   {
@@ -37,13 +37,13 @@ export function LoginPreviewIllustration() {
                 <path
                   d="M18 28 C18 28, 4 20, 4 11 C4 6.5, 7.5 3.5, 11.8 3.5 C14.3 3.5, 16.5 4.8, 18 6.8 C19.5 4.8, 21.7 3.5, 24.2 3.5 C28.5 3.5, 32 6.5, 32 11 C32 20, 18 28, 18 28 Z"
                   fill="none"
-                  stroke="#dbe7ee"
+                  stroke="#dde7f2"
                   strokeWidth="2.2"
                 />
                 <polyline
                   points="7,15 13,15 15.5,10 18.5,20 21.5,8 24,17 26,15 29,15"
                   fill="none"
-                  stroke="#efb034"
+                  stroke="#f2b334"
                   strokeWidth="2"
                   strokeLinecap="round"
                   strokeLinejoin="round"
@@ -75,8 +75,8 @@ export function LoginPreviewIllustration() {
             {/* Tablet mini left icon rail */}
             <div className="login-preview__rail">
               <div className="login-preview__rail-item login-preview__rail-item--active">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
-                  <path d="M12 3L3 10.5V21h6v-6h6v6h6V10.5L12 3z" />
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#ffffff" strokeWidth="1.9" strokeLinejoin="round">
+                  <path d="M12 3.5L3.5 10.5V20h5.5v-5.5h6V20h5.5v-9.5L12 3.5z" />
                 </svg>
               </div>
               <div className="login-preview__rail-item">
@@ -158,7 +158,16 @@ export function LoginPreviewIllustration() {
                           points={row.wavePoints}
                           fill="none"
                           stroke={row.waveColor}
-                          strokeWidth="2.1"
+                          strokeOpacity="0.32"
+                          strokeWidth="5.2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                        <polyline
+                          points={row.wavePoints}
+                          fill="none"
+                          stroke={row.waveColor}
+                          strokeWidth="2.2"
                           strokeLinecap="round"
                           strokeLinejoin="round"
                         />

@@ -1,0 +1,181 @@
+package com.sentinelward.sentinel_ward_mobile
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.media.MediaPlayer
+import android.os.Build
+import android.util.Log
+import io.flutter.FlutterInjector
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+
+class MainActivity : FlutterActivity() {
+    companion object {
+        private const val CHANNEL_NAME = "com.sentinelward.sentinel_ward_mobile/alarm_audio"
+        private const val TAG = "SentinelAlarmAudio"
+    }
+
+    private var mediaPlayer: MediaPlayer? = null
+    private var audioManager: AudioManager? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL_NAME)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "play" -> {
+                        val assetPath = call.argument<String>("assetPath")
+                        val volume = call.argument<Double>("volume") ?: 1.0
+                        if (assetPath.isNullOrBlank()) {
+                            result.error("INVALID_ASSET", "Missing alarm assetPath", null)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            playAsset(assetPath, volume.toFloat().coerceIn(0f, 1f))
+                            result.success(true)
+                        } catch (err: Exception) {
+                            Log.e(TAG, "Failed to play alarm asset $assetPath", err)
+                            result.error("AUDIO_PLAY_FAILED", err.message, null)
+                        }
+                    }
+
+                    "stop" -> {
+                        stopPlayback()
+                        result.success(true)
+                    }
+
+                    "dispose" -> {
+                        stopPlayback()
+                        result.success(true)
+                    }
+
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun playAsset(assetPath: String, volume: Float) {
+        stopAndReleasePlayer()
+        requestAlarmFocus()
+
+        val loader = FlutterInjector.instance().flutterLoader()
+        val lookupKey = loader.getLookupKeyForAsset(assetPath)
+        val player = MediaPlayer()
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ALARM)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        player.setAudioAttributes(attrs)
+        player.isLooping = false
+
+        assets.openFd(lookupKey).use { afd ->
+            player.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+        }
+
+        player.setOnCompletionListener { completed ->
+            if (mediaPlayer === completed) {
+                stopAndReleasePlayer()
+                abandonAlarmFocus()
+            }
+        }
+        player.setOnErrorListener { failed, what, extra ->
+            Log.e(TAG, "MediaPlayer error what=$what extra=$extra")
+            if (mediaPlayer === failed) {
+                stopAndReleasePlayer()
+                abandonAlarmFocus()
+            }
+            true
+        }
+
+        player.prepare()
+        player.setVolume(volume, volume)
+        player.start()
+        mediaPlayer = player
+        Log.i(TAG, "Started Android USAGE_ALARM playback for $assetPath (vol=$volume)")
+    }
+
+    private fun stopPlayback() {
+        stopAndReleasePlayer()
+        abandonAlarmFocus()
+        Log.i(TAG, "Stopped Android alarm playback")
+    }
+
+    private fun stopAndReleasePlayer() {
+        val current = mediaPlayer ?: return
+        mediaPlayer = null
+        try {
+            if (current.isPlaying) {
+                current.stop()
+            }
+        } catch (_: IllegalStateException) {
+            // Ignore invalid state during teardown.
+        } catch (err: Exception) {
+            Log.w(TAG, "Error stopping MediaPlayer", err)
+        }
+        try {
+            current.reset()
+        } catch (_: Exception) {
+            // Ignore reset failure on release.
+        }
+        try {
+            current.release()
+        } catch (_: Exception) {
+            // Ignore release failure.
+        }
+    }
+
+    private fun requestAlarmFocus() {
+        val manager = audioManager ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(attrs)
+                    .setAcceptsDelayedFocusGain(false)
+                    .build()
+                audioFocusRequest = req
+                manager.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                manager.requestAudioFocus(
+                    null,
+                    AudioManager.STREAM_ALARM,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+                )
+            }
+        } catch (err: Exception) {
+            Log.w(TAG, "Audio focus request failed", err)
+        }
+    }
+
+    private fun abandonAlarmFocus() {
+        val manager = audioManager ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { req ->
+                    manager.abandonAudioFocusRequest(req)
+                }
+                audioFocusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                manager.abandonAudioFocus(null)
+            }
+        } catch (_: Exception) {
+            // Ignore focus release errors.
+        }
+    }
+
+    override fun onDestroy() {
+        stopPlayback()
+        super.onDestroy()
+    }
+}

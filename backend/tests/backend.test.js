@@ -7,6 +7,7 @@ import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import jwt from 'jsonwebtoken';
 import WebSocket from 'ws';
 
 const execFileAsync = promisify(execFile);
@@ -44,7 +45,7 @@ async function request(urlPath, { method = 'GET', token = null, headers = {}, bo
   });
   const text = await res.text();
   const json = text ? JSON.parse(text) : null;
-  return { status: res.status, json, raw: text };
+  return { status: res.status, headers: res.headers, json, raw: text };
 }
 
 before(async () => {
@@ -113,14 +114,35 @@ after(async () => {
 });
 
 test('End-to-end backend auth, RBAC, CRUD, telemetry, clinical logic, alerts, audit, and WebSocket events', async () => {
-  // 1 & 2. Database connection and migration status
-  const health = await request('/api/health');
+  // 1 & 2. Public health check returns minimal fields without internal disclosure
+  const health = await request('/api/health', {
+    headers: { Origin: 'http://localhost:5173' },
+  });
   assert.equal(health.status, 200);
+  assert.equal(health.headers.get('access-control-allow-origin'), 'http://localhost:5173');
+  assert.equal(health.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(health.headers.get('x-frame-options'), 'DENY');
+  assert.equal(health.headers.get('referrer-policy'), 'no-referrer');
+  assert.equal(health.headers.get('cross-origin-resource-policy'), 'cross-origin');
+  assert.equal(
+    health.headers.get('content-security-policy'),
+    "default-src 'none'; frame-ancestors 'none'"
+  );
+  assert.equal(health.headers.get('x-powered-by'), null);
+  assert.deepEqual(Object.keys(health.json).sort(), ['database', 'ok', 'service', 'status']);
   assert.equal(health.json.ok, true);
-  assert.equal(health.json.database.connected, true);
-  assert.equal(health.json.database.foreignKeysEnabled, true);
-  assert.equal(health.json.database.appliedMigrationsCount, 2);
-  assert.equal(health.json.database.latestMigration, '002_auth_token_revocations.sql');
+  assert.equal(health.json.status, 'healthy');
+  assert.equal(health.json.service, 'sentinel-ward-backend');
+  assert.deepEqual(health.json.database, { connected: true });
+  assert.equal('environment' in health.json, false);
+  assert.equal('uptimeSeconds' in health.json, false);
+  assert.equal('timestamp' in health.json, false);
+  assert.equal('realtime' in health.json, false);
+  assert.equal('clinicalThresholds' in health.json, false);
+
+  // Unauthenticated /api/health/details rejection
+  const unauthHealthDetails = await request('/api/health/details');
+  assert.equal(unauthHealthDetails.status, 401);
 
   // 5. Invalid login rejection
   const badLogin = await request('/api/auth/login', {
@@ -146,10 +168,24 @@ test('End-to-end backend auth, RBAC, CRUD, telemetry, clinical logic, alerts, au
   assert.equal('passwordHash' in adminLogin.json.user, false);
   const adminToken = adminLogin.json.token;
 
-  // 6. Authenticated /api/auth/me
+  // 6. Authenticated /api/auth/me and admin-only /api/health/details
   const adminMe = await request('/api/auth/me', { token: adminToken });
   assert.equal(adminMe.status, 200);
   assert.equal(adminMe.json.user.username, adminUsername);
+
+  const adminHealthDetails = await request('/api/health/details', { token: adminToken });
+  assert.equal(adminHealthDetails.status, 200);
+  assert.equal(adminHealthDetails.json.ok, true);
+  assert.equal(adminHealthDetails.json.database.connected, true);
+  assert.equal(adminHealthDetails.json.database.foreignKeysEnabled, true);
+  assert.equal(adminHealthDetails.json.database.appliedMigrationsCount, 2);
+  assert.equal(
+    adminHealthDetails.json.database.latestMigration,
+    '002_auth_token_revocations.sql'
+  );
+  assert.equal('databasePath' in adminHealthDetails.json.database, false);
+  assert.ok(adminHealthDetails.json.realtime);
+  assert.ok(adminHealthDetails.json.clinicalThresholds);
 
   // 3. Admin creates nurse user
   const createNurse = await request('/api/users', {
@@ -190,6 +226,10 @@ test('End-to-end backend auth, RBAC, CRUD, telemetry, clinical logic, alerts, au
   });
   assert.equal(nurseCreateUserDenied.status, 403);
   assert.equal(nurseCreateUserDenied.json.error.code, 'FORBIDDEN_ROLE');
+
+  const nurseHealthDetailsDenied = await request('/api/health/details', { token: nurseToken });
+  assert.equal(nurseHealthDetailsDenied.status, 403);
+  assert.equal(nurseHealthDetailsDenied.json.error.code, 'FORBIDDEN_ROLE');
 
   const nurseRegisterDeviceDenied = await request('/api/devices', {
     method: 'POST',
@@ -268,6 +308,40 @@ test('End-to-end backend auth, RBAC, CRUD, telemetry, clinical logic, alerts, au
   assert.equal(patchPatientRes.status, 200);
   assert.equal(patchPatientRes.json.patient.bedNumber, 'A-02');
 
+  // SQL LIKE wildcards in search are escaped literally
+  const literalTargetRes = await request('/api/patients', {
+    method: 'POST',
+    token: nurseToken,
+    body: {
+      patientCode: 'PAT_2002',
+      fullName: 'Literal 100% Check',
+      ward: 'Ward A',
+      bedNumber: 'A-09',
+    },
+  });
+  assert.equal(literalTargetRes.status, 201);
+
+  const percentSearch = await request('/api/patients?search=%25', { token: nurseToken });
+  assert.equal(percentSearch.status, 200);
+  assert.deepEqual(
+    percentSearch.json.patients.map((p) => p.patientCode),
+    ['PAT_2002']
+  );
+
+  const underscoreSearch = await request('/api/patients?search=_', { token: nurseToken });
+  assert.equal(underscoreSearch.status, 200);
+  assert.deepEqual(
+    underscoreSearch.json.patients.map((p) => p.patientCode),
+    ['PAT_2002']
+  );
+
+  // Clean up literal test patient status so downstream active-patient assertions remain focused
+  await request(`/api/patients/${literalTargetRes.json.patient.id}/status`, {
+    method: 'PATCH',
+    token: nurseToken,
+    body: { status: 'inactive' },
+  });
+
   // 18. Invalid request rejection
   const badPatientId = await request('/api/patients/not-an-id', { token: nurseToken });
   assert.equal(badPatientId.status, 400);
@@ -315,9 +389,11 @@ test('End-to-end backend auth, RBAC, CRUD, telemetry, clinical logic, alerts, au
   });
   assert.equal(unknownPatient.status, 404);
 
-  // 17. Connect WebSocket client to capture live events
+  // 17. Connect authenticated WebSocket client to capture live events
   const wsEvents = [];
-  const ws = new WebSocket(wsUrl);
+  const ws = new WebSocket(wsUrl, {
+    headers: { Authorization: `Bearer ${nurseToken}` },
+  });
   await new Promise((resolve, reject) => {
     ws.on('open', resolve);
     ws.on('error', reject);
@@ -515,6 +591,348 @@ test('End-to-end backend auth, RBAC, CRUD, telemetry, clinical logic, alerts, au
     method: 'POST',
     body: { username: nurseUsername, password: nursePassword },
   });
-  assert.equal(inactiveLoginRes.status, 403);
-  assert.equal(inactiveLoginRes.json.error.code, 'USER_INACTIVE');
+  assert.equal(inactiveLoginRes.status, 401);
+  assert.equal(inactiveLoginRes.json.error.code, 'INVALID_CREDENTIALS');
+  assert.equal(inactiveLoginRes.json.error.message, 'Invalid username or password.');
+});
+
+test('WebSocket /ws enforces JWT authentication at HTTP upgrade boundary', async () => {
+  async function expectRejectedUpgrade(url, protocolsOrOptions) {
+    const events = [];
+    const statusCode = await new Promise((resolve, reject) => {
+      const socket = Array.isArray(protocolsOrOptions)
+        ? new WebSocket(url, protocolsOrOptions)
+        : new WebSocket(url, protocolsOrOptions);
+      let settled = false;
+      socket.on('message', (data) => events.push(data.toString()));
+      socket.once('open', () => {
+        if (!settled) {
+          settled = true;
+          socket.close();
+          reject(new Error('Expected WebSocket upgrade to be rejected, but it opened'));
+        }
+      });
+      socket.once('unexpected-response', (_req, res) => {
+        if (!settled) {
+          settled = true;
+          res.resume();
+          resolve(res.statusCode);
+        }
+      });
+      socket.once('error', (err) => {
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      });
+    });
+    assert.equal(events.length, 0);
+    return statusCode;
+  }
+
+  // Create a fresh active nurse for isolated WS auth tests
+  const wsNurseUsername = 'ws_auth_nurse';
+  const wsNursePassword = `WsN-${crypto.randomBytes(10).toString('hex')}`;
+  const adminLogin = await request('/api/auth/login', {
+    method: 'POST',
+    body: { username: adminUsername, password: adminPassword },
+  });
+  assert.equal(adminLogin.status, 200);
+  const activeAdminToken = adminLogin.json.token;
+
+  const createWsNurse = await request('/api/users', {
+    method: 'POST',
+    token: activeAdminToken,
+    body: {
+      username: wsNurseUsername,
+      fullName: 'WS Auth Nurse',
+      password: wsNursePassword,
+      role: 'nurse',
+    },
+  });
+  assert.equal(createWsNurse.status, 201);
+  const wsNurseId = createWsNurse.json.user.id;
+
+  const nurseLogin = await request('/api/auth/login', {
+    method: 'POST',
+    body: { username: wsNurseUsername, password: wsNursePassword },
+  });
+  assert.equal(nurseLogin.status, 200);
+  const activeNurseToken = nurseLogin.json.token;
+
+  // 1. Unauthenticated connection -> rejected 401
+  assert.equal(await expectRejectedUpgrade(wsUrl), 401);
+
+  // 2. Token passed in URL query string without auth header/subprotocol -> rejected 401
+  assert.equal(await expectRejectedUpgrade(`${wsUrl}?token=${activeNurseToken}`), 401);
+
+  // 3. Invalid JWT -> rejected 401
+  assert.equal(
+    await expectRejectedUpgrade(wsUrl, { headers: { Authorization: 'Bearer not.a.valid.jwt' } }),
+    401
+  );
+
+  // 4. Expired JWT -> rejected 401
+  const expiredToken = jwt.sign(
+    { sub: String(wsNurseId), username: wsNurseUsername, role: 'nurse' },
+    jwtSecret,
+    { expiresIn: -10, jwtid: crypto.randomUUID() }
+  );
+  assert.equal(
+    await expectRejectedUpgrade(wsUrl, { headers: { Authorization: `Bearer ${expiredToken}` } }),
+    401
+  );
+
+  // 5. Desktop-style Sec-WebSocket-Protocol auth -> accepted & echoes only sentinel-auth
+  const desktopWs = new WebSocket(wsUrl, ['sentinel-auth', `sentinel-bearer.${activeNurseToken}`]);
+  const desktopAck = await new Promise((resolve, reject) => {
+    desktopWs.once('error', reject);
+    desktopWs.once('message', (raw) => resolve(JSON.parse(raw.toString())));
+  });
+  assert.equal(desktopWs.protocol, 'sentinel-auth');
+  assert.equal(desktopAck.type, 'connection_ack');
+  desktopWs.close();
+
+  // 6. Admin Bearer header auth -> accepted & receives connection_ack
+  const adminWs = new WebSocket(wsUrl, {
+    headers: { Authorization: `Bearer ${activeAdminToken}` },
+  });
+  const adminAck = await new Promise((resolve, reject) => {
+    adminWs.once('error', reject);
+    adminWs.once('message', (raw) => resolve(JSON.parse(raw.toString())));
+  });
+  assert.equal(adminAck.type, 'connection_ack');
+  adminWs.close();
+
+  // 7. Revoked JWT after logout -> rejected 401
+  const wsNurseLogout = await request('/api/auth/logout', {
+    method: 'POST',
+    token: activeNurseToken,
+  });
+  assert.equal(wsNurseLogout.status, 200);
+  assert.equal(
+    await expectRejectedUpgrade(wsUrl, { headers: { Authorization: `Bearer ${activeNurseToken}` } }),
+    401
+  );
+  assert.equal(
+    await expectRejectedUpgrade(wsUrl, ['sentinel-auth', `sentinel-bearer.${activeNurseToken}`]),
+    401
+  );
+
+  // 8. Inactive user with otherwise valid JWT -> rejected 403
+  const nurseLogin2 = await request('/api/auth/login', {
+    method: 'POST',
+    body: { username: wsNurseUsername, password: wsNursePassword },
+  });
+  assert.equal(nurseLogin2.status, 200);
+  const tokenBeforeDisable = nurseLogin2.json.token;
+
+  const disableRes = await request(`/api/users/${wsNurseId}/status`, {
+    method: 'PATCH',
+    token: activeAdminToken,
+    body: { isActive: false },
+  });
+  assert.equal(disableRes.status, 200);
+  assert.equal(
+    await expectRejectedUpgrade(wsUrl, {
+      headers: { Authorization: `Bearer ${tokenBeforeDisable}` },
+    }),
+    403
+  );
+});
+
+test('POST /api/auth/login enforces rate limiting and prevents account-status enumeration', async () => {
+  const rlDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-ward-login-rl-'));
+  const rlDbPath = path.join(rlDir, 'rl_test.db');
+  const rlPort = 4300 + Math.floor(Math.random() * 400);
+  const rlBaseUrl = `http://127.0.0.1:${rlPort}`;
+  const rlSecret = crypto.randomBytes(32).toString('hex');
+  const rlAdminUser = 'rl_admin';
+  const rlAdminPass = `RlAdm-${crypto.randomBytes(10).toString('hex')}`;
+  const rlNurseUser = 'rl_nurse';
+  const rlNursePass = `RlNrs-${crypto.randomBytes(10).toString('hex')}`;
+  const rlInactiveUser = 'rl_inactive';
+  const rlInactivePass = `RlIna-${crypto.randomBytes(10).toString('hex')}`;
+
+  const rlEnv = {
+    ...process.env,
+    NODE_ENV: 'test',
+    HOST: '127.0.0.1',
+    PORT: String(rlPort),
+    DATABASE_PATH: rlDbPath,
+    JWT_SECRET: rlSecret,
+    JWT_EXPIRES_IN: '1h',
+    CORS_ORIGIN: 'http://localhost:5173',
+    LOGIN_RATE_LIMIT_WINDOW_MS: '1500',
+    LOGIN_RATE_LIMIT_MAX_ATTEMPTS: '3',
+    LOGIN_RATE_LIMIT_IP_MAX_ATTEMPTS: '6',
+  };
+
+  await execFileAsync(process.execPath, ['src/db/createAdmin.js'], {
+    cwd: backendRoot,
+    env: {
+      ...rlEnv,
+      ADMIN_USERNAME: rlAdminUser,
+      ADMIN_PASSWORD: rlAdminPass,
+      ADMIN_FULL_NAME: 'Rate Limit Admin',
+    },
+  });
+
+  const proc = spawn(process.execPath, ['src/server.js'], {
+    cwd: backendRoot,
+    env: rlEnv,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  try {
+    await new Promise((resolve, reject) => {
+      let stderr = '';
+      const timer = setTimeout(() => reject(new Error(`Timed out starting RL test server: ${stderr}`)), 10000);
+      proc.stdout.on('data', (chunk) => {
+        if (chunk.toString().includes('listening on http://')) {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+      proc.stderr.on('data', (chunk) => {
+        stderr += chunk.toString();
+      });
+      proc.once('exit', (code) => {
+        clearTimeout(timer);
+        reject(new Error(`RL server exited early (${code}): ${stderr}`));
+      });
+    });
+
+    async function rlReq(urlPath, { method = 'GET', token = null, body = undefined } = {}) {
+      const headers = {};
+      if (token) headers.Authorization = `Bearer ${token}`;
+      if (body !== undefined) headers['Content-Type'] = 'application/json';
+      const res = await fetch(`${rlBaseUrl}${urlPath}`, {
+        method,
+        headers,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+      const raw = await res.text();
+      return {
+        status: res.status,
+        headers: res.headers,
+        json: raw ? JSON.parse(raw) : null,
+        raw,
+      };
+    }
+
+    // Seed active & inactive nurse accounts
+    const adminLogin = await rlReq('/api/auth/login', {
+      method: 'POST',
+      body: { username: rlAdminUser, password: rlAdminPass },
+    });
+    assert.equal(adminLogin.status, 200);
+    const adminTok = adminLogin.json.token;
+
+    const createActive = await rlReq('/api/users', {
+      method: 'POST',
+      token: adminTok,
+      body: { username: rlNurseUser, fullName: 'Active Nurse', password: rlNursePass, role: 'nurse' },
+    });
+    assert.equal(createActive.status, 201);
+
+    const createInactive = await rlReq('/api/users', {
+      method: 'POST',
+      token: adminTok,
+      body: { username: rlInactiveUser, fullName: 'Inactive Nurse', password: rlInactivePass, role: 'nurse' },
+    });
+    assert.equal(createInactive.status, 201);
+
+    const disableInactive = await rlReq(`/api/users/${createInactive.json.user.id}/status`, {
+      method: 'PATCH',
+      token: adminTok,
+      body: { isActive: false },
+    });
+    assert.equal(disableInactive.status, 200);
+
+    // 1. Wrong password, unknown username, and inactive username return identical generic 401
+    const wrongPw = await rlReq('/api/auth/login', {
+      method: 'POST',
+      body: { username: rlNurseUser, password: 'not-the-password' },
+    });
+    const unknownUser = await rlReq('/api/auth/login', {
+      method: 'POST',
+      body: { username: 'does_not_exist_user', password: 'not-the-password' },
+    });
+    const inactiveValidPw = await rlReq('/api/auth/login', {
+      method: 'POST',
+      body: { username: rlInactiveUser, password: rlInactivePass },
+    });
+
+    assert.equal(wrongPw.status, 401);
+    assert.equal(unknownUser.status, 401);
+    assert.equal(inactiveValidPw.status, 401);
+    assert.deepEqual(wrongPw.json, unknownUser.json);
+    assert.deepEqual(inactiveValidPw.json, unknownUser.json);
+    assert.equal(inactiveValidPw.json.error.code, 'INVALID_CREDENTIALS');
+    assert.equal(inactiveValidPw.json.error.message, 'Invalid username or password.');
+
+    // Wait for short 1500ms window to reset cleanly before account rate-limit test
+    await new Promise((r) => setTimeout(r, 1600));
+
+    // 2. Repeated per-account login attempts -> 4th attempt returns 429 Too Many Requests
+    for (let i = 0; i < 3; i += 1) {
+      const attempt = await rlReq('/api/auth/login', {
+        method: 'POST',
+        body: { username: rlNurseUser, password: 'bad-password' },
+      });
+      assert.equal(attempt.status, 401);
+    }
+    const accountLimited = await rlReq('/api/auth/login', {
+      method: 'POST',
+      body: { username: rlNurseUser, password: rlNursePass },
+    });
+    assert.equal(accountLimited.status, 429);
+    assert.equal(accountLimited.json.error.code, 'TOO_MANY_LOGIN_ATTEMPTS');
+    assert.ok(accountLimited.headers.get('retry-after'));
+    assert.equal(accountLimited.raw.includes(rlNursePass), false);
+
+    // 3. Repeated attempts from same IP across distinct usernames -> hits IP limit (429)
+    for (let i = 0; i < 2; i += 1) {
+      await rlReq('/api/auth/login', {
+        method: 'POST',
+        body: { username: `spray_user_${i}`, password: 'bad-password' },
+      });
+    }
+    const ipLimited = await rlReq('/api/auth/login', {
+      method: 'POST',
+      body: { username: 'spray_user_extra', password: 'bad-password' },
+    });
+    assert.equal(ipLimited.status, 429);
+    assert.equal(ipLimited.json.error.code, 'TOO_MANY_LOGIN_ATTEMPTS');
+
+    // 4. After rate-limit window expires, valid login succeeds and protected route + logout/JTI revocation work
+    await new Promise((r) => setTimeout(r, 1600));
+    const recoveredLogin = await rlReq('/api/auth/login', {
+      method: 'POST',
+      body: { username: rlNurseUser, password: rlNursePass },
+    });
+    assert.equal(recoveredLogin.status, 200);
+    assert.ok(recoveredLogin.json.token);
+
+    const meBeforeLogout = await rlReq('/api/auth/me', { token: recoveredLogin.json.token });
+    assert.equal(meBeforeLogout.status, 200);
+    assert.equal(meBeforeLogout.json.user.username, rlNurseUser);
+
+    const logoutRes = await rlReq('/api/auth/logout', {
+      method: 'POST',
+      token: recoveredLogin.json.token,
+    });
+    assert.equal(logoutRes.status, 200);
+
+    const meAfterLogout = await rlReq('/api/auth/me', { token: recoveredLogin.json.token });
+    assert.equal(meAfterLogout.status, 401);
+    assert.equal(meAfterLogout.json.error.code, 'TOKEN_REVOKED');
+  } finally {
+    proc.kill('SIGTERM');
+    await new Promise((resolve) => proc.once('exit', resolve));
+    if (fs.existsSync(rlDir)) {
+      fs.rmSync(rlDir, { recursive: true, force: true });
+    }
+  }
 });

@@ -23,6 +23,9 @@ mobile/.dart_tool/
 mobile/build/
 mobile/.flutter-plugins
 mobile/.flutter-plugins-dependencies
+mobile/android/key.properties
+*.jks
+*.keystore
 
 # Firmware build & IDE artifacts
 firmware/**/.pio/
