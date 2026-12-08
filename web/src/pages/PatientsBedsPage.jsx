@@ -85,6 +85,7 @@ export function PatientsBedsPage() {
 
   useEffect(() => {
     return connectWardRealtime({
+      onReconnect: () => loadData(),
       onEvent: (message) => {
         const { type, payload } = message || {};
         if (!type || !payload) return;
@@ -144,7 +145,7 @@ export function PatientsBedsPage() {
         }
       },
     });
-  }, []);
+  }, [loadData]);
 
   const availableGateways = devices.filter(
     (device) => device.deviceType === 'esp32_gateway' &&

@@ -128,6 +128,7 @@ export function PatientDetailPage() {
     if (!Number.isInteger(patientId) || patientId <= 0) return undefined;
 
     return connectWardRealtime({
+      onReconnect: () => loadData(),
       onEvent: (msg) => {
         const { type, payload } = msg || {};
         if (!type || !payload) return;
@@ -178,7 +179,7 @@ export function PatientDetailPage() {
         }
       },
     });
-  }, [patientId]);
+  }, [loadData, patientId]);
 
   const activeAlerts = useMemo(
     () => alerts.filter((a) => a.status === 'active'),

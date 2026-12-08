@@ -638,9 +638,10 @@ test('Admin hardware-bed registration is atomic and safe to retry', async () => 
     });
     assert.equal(nurseLogin.status, 200);
 
+    const bedGatewayKey = crypto.randomBytes(32).toString('hex');
     const gateway = await srv.request('/api/devices', {
       method: 'POST', token: admin,
-      body: { deviceUid: 'BED-GATEWAY', deviceName: 'Fixture gateway', deviceType: 'esp32_gateway' },
+      body: { deviceUid: 'BED-GATEWAY', deviceName: 'Fixture gateway', deviceType: 'esp32_gateway', ingestKey: bedGatewayKey },
     });
     assert.equal(gateway.status, 201);
     const body = {
@@ -669,6 +670,32 @@ test('Admin hardware-bed registration is atomic and safe to retry', async () => 
     assert.equal(occupied.status, 409);
     const devices = await srv.request('/api/devices', { token: admin });
     assert.equal(devices.json.devices.some((device) => device.deviceUid === 'BED-UNSAVED-NODE'), false);
+
+    const otherBed = await srv.request(endpoint, {
+      method: 'POST', token: admin,
+      body: { ...body, bedNumber: 'B-08', nodeUid: 'BED-NODE-01', patientCode: 'FIXTURE-08' },
+    });
+    assert.equal(otherBed.status, 201);
+    function sendBedTelemetry(reading) {
+      return srv.request('/api/telemetry/ingest', {
+        method: 'POST',
+        headers: { 'X-Device-Token': bedGatewayKey },
+        body: { gatewayUid: 'BED-GATEWAY', ...reading },
+      });
+    }
+    const unavailable = await sendBedTelemetry({ nodeUid: 'BED-NODE-02', telemetryStatus: 'sensor_error' });
+    assert.equal(unavailable.status, 201);
+    assert.equal(unavailable.json.vital.patientId, first.json.patient.id);
+    assert.equal(unavailable.json.vital.telemetryStatus, 'sensor_error');
+    assert.equal(unavailable.json.vital.heartRate, null);
+    const working = await sendBedTelemetry({ nodeUid: 'BED-NODE-01', heartRate: 74, spo2: 98 });
+    assert.equal(working.status, 201);
+    assert.equal(working.json.vital.patientId, otherBed.json.patient.id);
+    const recovered = await sendBedTelemetry({ nodeUid: 'BED-NODE-02', heartRate: 81, spo2: 97 });
+    assert.equal(recovered.status, 201);
+    assert.equal(recovered.json.vital.patientId, first.json.patient.id);
+    assert.equal(recovered.json.vital.telemetryStatus, 'valid');
+    assert.ok(recovered.json.resolvedAlerts.some((alert) => alert.alertType === 'telemetry_missing'));
   } finally {
     await srv.cleanup();
   }

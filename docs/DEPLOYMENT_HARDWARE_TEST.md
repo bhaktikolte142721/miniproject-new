@@ -85,6 +85,8 @@ TELEMETRY_STALE_SECONDS=30
 
 ## ESP32 Firmware Hardware Test Configuration
 
+For the ESP32 with two directly wired MAX30102 sensors, see the [two-bed sketch and setup](../firmware/esp32_gateway/Mini_Project_Working_Firmware/README.md).
+
 Keep Wi-Fi and ingest credentials in an untracked local header (e.g., `firmware/esp32_gateway/secrets.h`, ignored by `.gitignore`):
 - **Wi-Fi SSID & Password**: Local Wi-Fi on the tester's laptop/hotspot
 - **Telemetry URL**: `https://<your-railway-domain>/api/telemetry/ingest`

@@ -46,8 +46,14 @@ function ensureSocketConnected() {
 
   ws.onopen = () => {
     if (socket !== ws) return;
+    const reconnected = attempt > 0;
     attempt = 0;
     notifyStatus('connected');
+    if (reconnected) {
+      for (const sub of subscribers) {
+        sub.onReconnect?.();
+      }
+    }
   };
 
   ws.onmessage = (event) => {
@@ -69,9 +75,8 @@ function ensureSocketConnected() {
   };
 
   ws.onclose = () => {
-    if (socket === ws) {
-      socket = null;
-    }
+    if (socket !== ws) return;
+    socket = null;
     notifyStatus('disconnected');
     if (subscribers.size > 0) {
       scheduleReconnect();
@@ -98,8 +103,8 @@ function teardownSocketIfUnused() {
  * Subscribe to the single shared SENTINEL-Ward WebSocket connection.
  * Prevents duplicate /ws sockets across pages and components.
  */
-export function connectWardRealtime({ onEvent, onStatusChange } = {}) {
-  const subscriber = { onEvent, onStatusChange };
+export function connectWardRealtime({ onEvent, onStatusChange, onReconnect } = {}) {
+  const subscriber = { onEvent, onStatusChange, onReconnect };
   subscribers.add(subscriber);
 
   if (typeof onStatusChange === 'function') {
