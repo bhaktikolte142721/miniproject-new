@@ -30,6 +30,7 @@ function toSafeUser(row) {
     fullName: row.full_name,
     email: row.email,
     role: row.role,
+    ward: row.ward,
     isActive: row.is_active === 1,
     lastLoginAt: row.last_login_at,
     createdAt: row.created_at,
@@ -37,7 +38,7 @@ function toSafeUser(row) {
   };
 }
 
-export async function createUser({ username, fullName, email = null, password, role = 'nurse' }, actor = null) {
+export async function createUser({ username, fullName, email = null, password, role = 'nurse', ward = null }, actor = null) {
   const db = getDatabase();
   const normalizedUsername = username.trim();
   const normalizedEmail = email ? email.trim().toLowerCase() : null;
@@ -57,14 +58,14 @@ export async function createUser({ username, fullName, email = null, password, r
 
   const info = db
     .prepare(
-      `INSERT INTO users (username, full_name, email, password_hash, role, is_active)
-       VALUES (?, ?, ?, ?, ?, 1)`
+      `INSERT INTO users (username, full_name, email, password_hash, role, ward, is_active)
+       VALUES (?, ?, ?, ?, ?, ?, 1)`
     )
-    .run(normalizedUsername, fullName.trim(), normalizedEmail, passwordHash, role);
+    .run(normalizedUsername, fullName.trim(), normalizedEmail, passwordHash, role, role === 'nurse' ? ward?.trim() || null : null);
 
   const created = db
     .prepare(
-      `SELECT id, username, full_name, email, role, is_active, last_login_at, created_at, updated_at
+      `SELECT id, username, full_name, email, role, ward, is_active, last_login_at, created_at, updated_at
        FROM users WHERE id = ?`
     )
     .get(info.lastInsertRowid);
@@ -101,7 +102,7 @@ export function listUsers({ role = null, isActive = null, limit = 50, offset = 0
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
   const rows = db
     .prepare(
-      `SELECT id, username, full_name, email, role, is_active, last_login_at, created_at, updated_at
+      `SELECT id, username, full_name, email, role, ward, is_active, last_login_at, created_at, updated_at
        FROM users
        ${whereClause}
        ORDER BY id ASC
@@ -134,7 +135,7 @@ export function setUserActiveStatus(userId, isActive, actor = null) {
 
   const updated = db
     .prepare(
-      `SELECT id, username, full_name, email, role, is_active, last_login_at, created_at, updated_at
+      `SELECT id, username, full_name, email, role, ward, is_active, last_login_at, created_at, updated_at
        FROM users WHERE id = ?`
     )
     .get(userId);
@@ -152,18 +153,33 @@ export function setUserActiveStatus(userId, isActive, actor = null) {
 
 export async function authenticateUser({ username, password, ipAddress = null }) {
   const db = getDatabase();
+  const normalizedUsername = username.trim();
   const row = db
     .prepare(
       `SELECT id, username, full_name, email, password_hash, role, is_active, last_login_at, created_at, updated_at
        FROM users
        WHERE username = ?`
     )
-    .get(username.trim());
+    .get(normalizedUsername);
 
   const hashToVerify = row ? row.password_hash : DUMMY_BCRYPT_HASH;
   const passwordValid = await bcrypt.compare(password, hashToVerify);
 
   if (!row || !passwordValid || row.is_active !== 1) {
+    recordActivity({
+      userId: row?.id ?? null,
+      action: 'login_failed',
+      entityType: 'user',
+      metadata: {
+        username: normalizedUsername.slice(0, 64),
+        reason: !row
+          ? 'unknown_user'
+          : row.is_active !== 1
+            ? 'inactive_user'
+            : 'invalid_password',
+      },
+      ipAddress,
+    });
     throw new AppError('Invalid username or password.', {
       statusCode: 401,
       code: 'INVALID_CREDENTIALS',
@@ -196,7 +212,7 @@ export async function authenticateUser({ username, password, ipAddress = null })
 
   const refreshed = db
     .prepare(
-      `SELECT id, username, full_name, email, role, is_active, last_login_at, created_at, updated_at
+      `SELECT id, username, full_name, email, role, ward, is_active, last_login_at, created_at, updated_at
        FROM users WHERE id = ?`
     )
     .get(row.id);
@@ -254,7 +270,7 @@ export function verifyAccessToken(token) {
 
   const user = db
     .prepare(
-      `SELECT id, username, full_name, email, role, is_active, last_login_at, created_at, updated_at
+      `SELECT id, username, full_name, email, role, ward, is_active, last_login_at, created_at, updated_at
        FROM users WHERE id = ?`
     )
     .get(userId);
@@ -302,11 +318,37 @@ export function logoutUser({ jti, userId, expiresAt, ipAddress = null }) {
   });
 }
 
+export function setNurseWard(userId, ward, actor) {
+  const user = getUserById(userId);
+  if (user.role !== 'nurse') {
+    throw new AppError('Only nurses can be assigned a ward', {
+      statusCode: 400,
+      code: 'INVALID_WARD_ASSIGNMENT',
+    });
+  }
+
+  const db = getDatabase();
+  const nextWard = ward?.trim() || null;
+  db.transaction(() => {
+    db.prepare(
+      "UPDATE users SET ward = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?"
+    ).run(nextWard, userId);
+    recordActivity({
+      userId: actor.userId,
+      action: 'nurse_ward_updated',
+      entityType: 'user',
+      metadata: { targetUserId: userId, previousWard: user.ward, ward: nextWard },
+      ipAddress: actor.ipAddress,
+    });
+  })();
+  return getUserById(userId);
+}
+
 export function getUserById(userId) {
   const db = getDatabase();
   const row = db
     .prepare(
-      `SELECT id, username, full_name, email, role, is_active, last_login_at, created_at, updated_at
+      `SELECT id, username, full_name, email, role, ward, is_active, last_login_at, created_at, updated_at
        FROM users WHERE id = ?`
     )
     .get(userId);

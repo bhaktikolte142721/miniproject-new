@@ -280,7 +280,7 @@ export function AlertsPage() {
   }
 
   async function handleLogout() {
-    await logout();
+    if (!(await logout())) return;
     navigate('/login', { replace: true });
   }
 

@@ -1,10 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 /// Target backend environment for the SENTINEL-Ward mobile application.
-enum ApiEnvironment {
-  local,
-  production,
-}
+enum ApiEnvironment { local, production }
 
 /// Centralized REST API configuration for SENTINEL-Ward.
 ///
@@ -19,18 +16,16 @@ class ApiConfig {
   });
 
   /// Local development backend URL (`http://127.0.0.1:3000`).
-  const ApiConfig.local({
-    this.requestTimeout = defaultRequestTimeout,
-  })  : environment = ApiEnvironment.local,
-        baseUrl = localBaseUrl,
-        apiPrefix = defaultApiPrefix;
+  const ApiConfig.local({this.requestTimeout = defaultRequestTimeout})
+    : environment = ApiEnvironment.local,
+      baseUrl = localBaseUrl,
+      apiPrefix = defaultApiPrefix;
 
   /// Production Railway backend URL.
-  const ApiConfig.production({
-    this.requestTimeout = defaultRequestTimeout,
-  })  : environment = ApiEnvironment.production,
-        baseUrl = productionBaseUrl,
-        apiPrefix = defaultApiPrefix;
+  const ApiConfig.production({this.requestTimeout = defaultRequestTimeout})
+    : environment = ApiEnvironment.production,
+      baseUrl = productionBaseUrl,
+      apiPrefix = defaultApiPrefix;
 
   /// Resolves configuration from `--dart-define` flags, defaulting to the
   /// deployed Railway production backend while preserving explicit local overrides.
@@ -73,22 +68,35 @@ class ApiConfig {
     final String resolvedUrl = normalizedUrl.isNotEmpty
         ? _stripTrailingSlash(normalizedUrl)
         : (resolvedEnv == ApiEnvironment.production
-            ? productionBaseUrl
-            : localBaseUrl);
+              ? productionBaseUrl
+              : localBaseUrl);
 
-    return ApiConfig(
-      environment: resolvedEnv,
-      baseUrl: resolvedUrl,
-    );
+    final parsedResolved = Uri.tryParse(resolvedUrl);
+    final allowsLocalHttp =
+        !kReleaseMode &&
+        resolvedEnv == ApiEnvironment.local &&
+        _looksLocalUrl(resolvedUrl);
+    final scheme = parsedResolved?.scheme.toLowerCase();
+    if (parsedResolved == null ||
+        parsedResolved.host.isEmpty ||
+        parsedResolved.userInfo.isNotEmpty ||
+        parsedResolved.hasQuery ||
+        parsedResolved.hasFragment ||
+        (scheme != 'https' && !(allowsLocalHttp && scheme == 'http'))) {
+      throw ArgumentError.value(
+        resolvedUrl,
+        'urlOverride',
+        'API base URL must be an HTTPS origin or a local HTTP URL in a development build.',
+      );
+    }
+
+    return ApiConfig(environment: resolvedEnv, baseUrl: resolvedUrl);
   }
 
   static bool _looksLocalUrl(String url) {
     final parsed = Uri.tryParse(url);
     final host = parsed?.host.toLowerCase() ?? '';
-    return parsed?.scheme.toLowerCase() == 'http' ||
-        host == '127.0.0.1' ||
-        host == 'localhost' ||
-        host == '10.0.2.2';
+    return host == '127.0.0.1' || host == 'localhost' || host == '10.0.2.2';
   }
 
   static const String localBaseUrl = 'http://127.0.0.1:3000';
@@ -106,8 +114,9 @@ class ApiConfig {
   /// Builds a normalized [Uri] under `<baseUrl><apiPrefix><path>`.
   Uri buildUri(String path, {Map<String, String>? queryParameters}) {
     final normalizedBase = _stripTrailingSlash(baseUrl);
-    final normalizedPrefix =
-        apiPrefix.startsWith('/') ? apiPrefix : '/$apiPrefix';
+    final normalizedPrefix = apiPrefix.startsWith('/')
+        ? apiPrefix
+        : '/$apiPrefix';
     final normalizedPath = path.startsWith('/') ? path : '/$path';
 
     final uri = Uri.parse('$normalizedBase$normalizedPrefix$normalizedPath');

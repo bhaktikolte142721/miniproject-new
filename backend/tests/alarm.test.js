@@ -325,7 +325,20 @@ test('Complete clinical alarm lifecycle: thresholds, dedup, staleness, WS broadc
 });
 
 test('Continuous episode deduplication, resolve guard, auto-recovery, and new episode creation', async () => {
-  // Clean existing alerts/vitals for patientId via direct fresh patient so counts are isolated
+  const newNodeUid = 'NODE-PM-EPISODE-01';
+  const latestGateway = await request('/api/devices?deviceType=esp32_gateway', { token: adminToken });
+  assert.equal(latestGateway.status, 200);
+  const newNode = await request('/api/devices', {
+    method: 'POST',
+    token: adminToken,
+    body: {
+      deviceUid: newNodeUid,
+      deviceName: 'Episode sensor node',
+      deviceType: 'pro_mini_node',
+      parentGatewayId: latestGateway.json.devices[0].id,
+    },
+  });
+  assert.equal(newNode.status, 201);
   const patRes = await request('/api/patients', {
     method: 'POST',
     token: nurseToken,
@@ -334,6 +347,7 @@ test('Continuous episode deduplication, resolve guard, auto-recovery, and new ep
       fullName: 'Continuous Episode Test Patient',
       ward: 'Ward 2',
       bedNumber: '19',
+      assignedDeviceId: newNode.json.device.id,
     },
   });
   assert.equal(patRes.status, 201);
@@ -352,19 +366,19 @@ test('Continuous episode deduplication, resolve guard, auto-recovery, and new ep
   });
 
   // 1. Normal telemetry -> no alert
-  const t1 = await ingestVital({ nodeUid: null, patientId: epPatientId, heartRate: 72, spo2: 98 });
+  const t1 = await ingestVital({ nodeUid: newNodeUid, patientId: epPatientId, heartRate: 72, spo2: 98 });
   assert.equal(t1.status, 201);
   assert.equal(t1.json.triggeredAlerts.length, 0);
 
   // 2. First HR 125 -> one critical alert (Episode 1)
-  const t2 = await ingestVital({ nodeUid: null, patientId: epPatientId, heartRate: 125, spo2: 98 });
+  const t2 = await ingestVital({ nodeUid: newNodeUid, patientId: epPatientId, heartRate: 125, spo2: 98 });
   assert.equal(t2.status, 201);
   assert.equal(t2.json.triggeredAlerts.length, 1);
   const episode1Id = t2.json.triggeredAlerts[0].id;
   assert.equal(t2.json.triggeredAlerts[0].status, 'active');
 
   // 3. Repeated HR 125 -> still only one ACTIVE alert, zero new triggered alerts
-  const t3 = await ingestVital({ nodeUid: null, patientId: epPatientId, heartRate: 125, spo2: 98 });
+  const t3 = await ingestVital({ nodeUid: newNodeUid, patientId: epPatientId, heartRate: 125, spo2: 98 });
   assert.equal(t3.status, 201);
   assert.equal(t3.json.triggeredAlerts.length, 0);
   assert.equal(t3.json.activeAlerts.length, 1);
@@ -380,8 +394,8 @@ test('Continuous episode deduplication, resolve guard, auto-recovery, and new ep
   assert.equal(ackRes.json.alert.status, 'acknowledged');
 
   // 5. Repeated HR 125 after acknowledgement -> stays acknowledged, NO new active alert
-  const t5a = await ingestVital({ nodeUid: null, patientId: epPatientId, heartRate: 125, spo2: 98 });
-  const t5b = await ingestVital({ nodeUid: null, patientId: epPatientId, heartRate: 125, spo2: 98 });
+  const t5a = await ingestVital({ nodeUid: newNodeUid, patientId: epPatientId, heartRate: 125, spo2: 98 });
+  const t5b = await ingestVital({ nodeUid: newNodeUid, patientId: epPatientId, heartRate: 125, spo2: 98 });
   assert.equal(t5a.json.triggeredAlerts.length, 0);
   assert.equal(t5b.json.triggeredAlerts.length, 0);
   assert.equal(t5a.json.activeAlerts.length, 0);
@@ -400,7 +414,7 @@ test('Continuous episode deduplication, resolve guard, auto-recovery, and new ep
   assert.equal(blockedResolve.json.error.code, 'CONDITION_STILL_ACTIVE');
 
   // 7. HR returns to 72 -> existing alert auto-resolves cleanly
-  const t7 = await ingestVital({ nodeUid: null, patientId: epPatientId, heartRate: 72, spo2: 98 });
+  const t7 = await ingestVital({ nodeUid: newNodeUid, patientId: epPatientId, heartRate: 72, spo2: 98 });
   assert.equal(t7.status, 201);
   assert.equal(t7.json.vital.clinicalStatus, 'normal');
   assert.equal(t7.json.resolvedAlerts.length, 1);
@@ -408,12 +422,12 @@ test('Continuous episode deduplication, resolve guard, auto-recovery, and new ep
   assert.equal(t7.json.resolvedAlerts[0].status, 'resolved');
 
   // 8. HR remains normal -> no new alert
-  const t8 = await ingestVital({ nodeUid: null, patientId: epPatientId, heartRate: 74, spo2: 98 });
+  const t8 = await ingestVital({ nodeUid: newNodeUid, patientId: epPatientId, heartRate: 74, spo2: 98 });
   assert.equal(t8.json.triggeredAlerts.length, 0);
   assert.equal(t8.json.resolvedAlerts.length, 0);
 
   // 9. HR becomes 125 again after recovery -> creates ONE NEW alert episode
-  const t9 = await ingestVital({ nodeUid: null, patientId: epPatientId, heartRate: 125, spo2: 98 });
+  const t9 = await ingestVital({ nodeUid: newNodeUid, patientId: epPatientId, heartRate: 125, spo2: 98 });
   assert.equal(t9.status, 201);
   assert.equal(t9.json.triggeredAlerts.length, 1);
   const episode2Id = t9.json.triggeredAlerts[0].id;

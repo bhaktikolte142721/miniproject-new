@@ -14,6 +14,7 @@ export function GlobalAlarmOverlay() {
     activeCriticalAlarms,
     activeWarningAlarms,
     patientsById,
+    wsStatus,
     acknowledgingId,
     actionError,
     clearActionError,
@@ -48,8 +49,20 @@ export function GlobalAlarmOverlay() {
   const isPublicRoute = location.pathname === '/' || location.pathname === '/login';
   if (isPublicRoute) return null;
 
+  const isConnectionLost = wsStatus === 'reconnecting' || wsStatus === 'disconnected';
+  const connectionNotice = isConnectionLost ? (
+    <div className="global-ws-banner" role="alert" aria-live="assertive">
+      <span aria-hidden="true">⚠</span>
+      <span>
+        {wsStatus === 'reconnecting'
+          ? 'Live stream disconnected — reconnecting automatically. Telemetry and alarms may be delayed.'
+          : 'Live monitoring connection lost. Refresh or check network before relying on displayed vitals.'}
+      </span>
+    </div>
+  ) : null;
+
   const primaryAlarm = testAlarm || activeAlarms[selectedIndex] || activeAlarms[0] || null;
-  if (!primaryAlarm) return null;
+  if (!primaryAlarm) return connectionNotice;
 
   const isCritical = primaryAlarm.severity === 'critical';
   const isTest = Boolean(primaryAlarm.isTest);
@@ -61,24 +74,29 @@ export function GlobalAlarmOverlay() {
 
   if (!hasCriticalOrTest && warningMinimized) {
     return (
-      <div className="global-alarm-pill-wrap" role="status" aria-live="polite">
-        <button
-          type="button"
-          className="global-alarm-pill"
-          onClick={() => setWarningMinimized(false)}
-        >
-          <span aria-hidden="true">⚠</span>
-          <span>
-            {activeWarningAlarms.length} Warning{' '}
-            {activeWarningAlarms.length === 1 ? 'Alert' : 'Alerts'} Active
-          </span>
-        </button>
-      </div>
+      <>
+        {connectionNotice}
+        <div className="global-alarm-pill-wrap" role="status" aria-live="polite">
+          <button
+            type="button"
+            className="global-alarm-pill"
+            onClick={() => setWarningMinimized(false)}
+          >
+            <span aria-hidden="true">⚠</span>
+            <span>
+              {activeWarningAlarms.length} Warning{' '}
+              {activeWarningAlarms.length === 1 ? 'Alert' : 'Alerts'} Active
+            </span>
+          </button>
+        </div>
+      </>
     );
   }
 
   return (
-    <aside
+    <>
+      {connectionNotice}
+      <aside
       className={
         isCritical
           ? 'global-alarm-dock global-alarm-dock--critical'
@@ -223,5 +241,6 @@ export function GlobalAlarmOverlay() {
         </div>
       </div>
     </aside>
+    </>
   );
 }

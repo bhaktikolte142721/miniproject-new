@@ -6,6 +6,10 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.os.Build
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.util.Log
 import io.flutter.FlutterInjector
 import io.flutter.embedding.android.FlutterActivity
@@ -47,11 +51,19 @@ class MainActivity : FlutterActivity() {
 
                     "stop" -> {
                         stopPlayback()
+                        cancelVibration()
+                        result.success(true)
+                    }
+
+                    "vibrate" -> {
+                        val critical = call.argument<Boolean>("critical") ?: true
+                        vibrateAlarm(critical)
                         result.success(true)
                     }
 
                     "dispose" -> {
                         stopPlayback()
+                        cancelVibration()
                         result.success(true)
                     }
 
@@ -174,8 +186,73 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun getAlarmVibrator(): Vibrator? {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val manager = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                manager?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+        } catch (err: Exception) {
+            Log.w(TAG, "Unable to access system Vibrator", err)
+            null
+        }
+    }
+
+    private fun vibrateAlarm(critical: Boolean) {
+        val vibrator = getAlarmVibrator() ?: return
+        if (!vibrator.hasVibrator()) {
+            Log.d(TAG, "Device reports no hardware vibrator")
+            return
+        }
+        val timings = if (critical) {
+            longArrayOf(0L, 320L, 140L, 320L, 140L, 420L)
+        } else {
+            longArrayOf(0L, 240L, 160L, 240L)
+        }
+        val amplitudes = if (critical) {
+            intArrayOf(0, 255, 0, 255, 0, 255)
+        } else {
+            intArrayOf(0, 200, 0, 200)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val effect = VibrationEffect.createWaveform(timings, amplitudes, -1)
+                val attrs = VibrationAttributes.Builder()
+                    .setUsage(VibrationAttributes.USAGE_ALARM)
+                    .build()
+                vibrator.vibrate(effect, attrs)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val effect = VibrationEffect.createWaveform(timings, amplitudes, -1)
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(effect, attrs)
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(timings, -1)
+            }
+            Log.i(TAG, "Triggered Android USAGE_ALARM vibration (critical=$critical)")
+        } catch (err: Exception) {
+            Log.w(TAG, "Failed to trigger alarm vibration", err)
+        }
+    }
+
+    private fun cancelVibration() {
+        try {
+            getAlarmVibrator()?.cancel()
+        } catch (_: Exception) {
+            // Ignore vibration cancellation failures.
+        }
+    }
+
     override fun onDestroy() {
         stopPlayback()
+        cancelVibration()
         super.onDestroy()
     }
 }

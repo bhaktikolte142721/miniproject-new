@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
+import { requireWardScope } from '../middleware/wardAccess.js';
 import {
   parseDateRange,
   parseOptionalPositiveInt,
@@ -11,7 +12,7 @@ import { listVitals } from '../services/vitalsService.js';
 export function createVitalsRouter() {
   const router = Router();
 
-  router.use(requireAuth, requireRole('nurse', 'admin'));
+  router.use(requireAuth, requireRole('nurse', 'admin'), requireWardScope);
 
   router.get('/', (req, res) => {
     const patientId = parseOptionalPositiveInt(req.query.patientId, 'patientId');
@@ -41,6 +42,7 @@ export function createVitalsRouter() {
     }
 
     const vitals = listVitals({
+      ward: req.wardScope,
       patientId,
       deviceId,
       clinicalStatus,

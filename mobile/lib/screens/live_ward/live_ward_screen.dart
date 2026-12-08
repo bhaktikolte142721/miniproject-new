@@ -6,6 +6,7 @@ import '../../core/constants/app_spacing.dart';
 import '../../core/constants/app_typography.dart';
 import '../../core/routing/app_routes.dart';
 import '../../models/api/api_models.dart';
+import '../../models/realtime/realtime_event.dart';
 import '../../models/ward_patient.dart';
 import '../../services/api/api_client.dart';
 import '../../services/api/api_exception.dart';
@@ -62,6 +63,7 @@ class _LiveWardScreenState extends State<LiveWardScreen> {
   AlarmController? _alarmController;
   Map<int, ApiVitalReading> _lastAppliedLiveVitals = const {};
   int? _lastObservedAlertCount;
+  RealtimeConnectionStatus? _lastObservedConnectionStatus;
   WardSummary _summary = const WardSummary(
     wardName: 'Ward Monitoring',
     totalPatients: 0,
@@ -118,6 +120,35 @@ class _LiveWardScreenState extends State<LiveWardScreen> {
     _applyLiveVitalsIfNeeded();
   }
 
+  ({String label, ClinicalStatusLevel level}) _resolveLiveConnectionState() {
+    final controller = _alarmController;
+    if (controller == null) {
+      return (label: 'REST Connected', level: ClinicalStatusLevel.normal);
+    }
+    switch (controller.connectionStatus) {
+      case RealtimeConnectionStatus.connected:
+        return (
+          label: 'Live Stream Connected',
+          level: ClinicalStatusLevel.normal,
+        );
+      case RealtimeConnectionStatus.reconnecting:
+        return (
+          label: 'Stream Lost — Reconnecting',
+          level: ClinicalStatusLevel.warning,
+        );
+      case RealtimeConnectionStatus.disconnected:
+        if (controller.hasEverConnectedStream) {
+          return (
+            label: 'Live Stream Disconnected',
+            level: ClinicalStatusLevel.critical,
+          );
+        }
+        return (label: 'REST Connected', level: ClinicalStatusLevel.normal);
+      case RealtimeConnectionStatus.connecting:
+        return (label: 'REST Connected', level: ClinicalStatusLevel.normal);
+    }
+  }
+
   void _onAlarmControllerChanged() {
     if (!mounted) return;
     final didRebuild = _applyLiveVitalsIfNeeded();
@@ -126,9 +157,19 @@ class _LiveWardScreenState extends State<LiveWardScreen> {
         (controller != null && controller.hasSyncedInitialAlerts)
             ? controller.unhandledActiveCount
             : null;
-    if (!didRebuild && nextBadgeCount != _lastObservedAlertCount) {
+    final nextConnectionStatus = controller?.connectionStatus;
+    if (!didRebuild &&
+        (nextBadgeCount != _lastObservedAlertCount ||
+            nextConnectionStatus != _lastObservedConnectionStatus)) {
       setState(() {
         _lastObservedAlertCount = nextBadgeCount;
+        _lastObservedConnectionStatus = nextConnectionStatus;
+        if (_rawPatients.isNotEmpty && !_isLoading && _error == null) {
+          _summary = WardSummary.fromPatients(
+            _patients,
+            connectionLabel: _resolveLiveConnectionState().label,
+          );
+        }
       });
     }
   }
@@ -166,10 +207,11 @@ class _LiveWardScreenState extends State<LiveWardScreen> {
       _lastObservedAlertCount = controller.hasSyncedInitialAlerts
           ? controller.unhandledActiveCount
           : null;
+      _lastObservedConnectionStatus = controller.connectionStatus;
       _patients = mapped;
       _summary = WardSummary.fromPatients(
         mapped,
-        connectionLabel: 'REST Connected',
+        connectionLabel: _resolveLiveConnectionState().label,
       );
     });
     return true;
@@ -275,16 +317,18 @@ class _LiveWardScreenState extends State<LiveWardScreen> {
           .toList();
 
       if (!mounted) return;
+      final liveConn = _resolveLiveConnectionState();
       setState(() {
         _isLoading = false;
         _error = null;
         _rawPatients = allPatients;
         _restLatestVitalsByPatientId = latestByPatientId;
         _lastAppliedLiveVitals = Map<int, ApiVitalReading>.from(liveVitals);
+        _lastObservedConnectionStatus = _alarmController?.connectionStatus;
         _patients = mapped;
         _summary = WardSummary.fromPatients(
           mapped,
-          connectionLabel: 'REST Connected',
+          connectionLabel: liveConn.label,
         );
       });
     } on ApiException catch (err) {
@@ -418,12 +462,12 @@ class _LiveWardScreenState extends State<LiveWardScreen> {
                           ? 'Syncing REST...'
                           : (_error != null
                               ? 'REST Error'
-                              : _summary.connectionLabel),
+                              : _resolveLiveConnectionState().label),
                       statusLevel: _error != null
                           ? ClinicalStatusLevel.critical
                           : (_isLoading
                               ? ClinicalStatusLevel.warning
-                              : ClinicalStatusLevel.normal),
+                              : _resolveLiveConnectionState().level),
                     ),
                     const SizedBox(height: AppSpacing.md),
                     if (_isLoading)

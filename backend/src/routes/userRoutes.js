@@ -6,9 +6,9 @@ import {
   validateRequest,
 } from '../middleware/validate.js';
 import { AppError } from '../middleware/errorHandler.js';
-import { createUser, listUsers, setUserActiveStatus } from '../services/authService.js';
+import { createUser, listUsers, setNurseWard, setUserActiveStatus } from '../services/authService.js';
 
-export function createUserRouter() {
+export function createUserRouter({ getRealtime = () => null } = {}) {
   const router = Router();
 
   router.use(requireAuth, requireRole('admin'));
@@ -46,6 +46,7 @@ export function createUserRouter() {
       email: { required: false, nullable: true, type: 'string', min: 3, max: 160 },
       password: { required: true, type: 'string', min: 8, max: 256 },
       role: { required: true, type: 'string', enum: ['nurse', 'admin'] },
+      ward: { required: false, nullable: true, type: 'string', min: 1, max: 80 },
     }),
     async (req, res) => {
       const user = await createUser(req.body, {
@@ -54,6 +55,24 @@ export function createUserRouter() {
       });
 
       res.status(201).json({ ok: true, user });
+    }
+  );
+
+  router.patch(
+    '/:id/ward',
+    validateRequest('body', {
+      ward: { required: false, nullable: true, type: 'string', min: 1, max: 80 },
+    }),
+    (req, res) => {
+      if (!Object.hasOwn(req.body, 'ward')) {
+        throw new AppError('ward is required', { statusCode: 400, code: 'VALIDATION_ERROR' });
+      }
+      const user = setNurseWard(parsePositiveInt(req.params.id, 'id'), req.body.ward, {
+        userId: req.user.id,
+        ipAddress: req.ip,
+      });
+      getRealtime()?.disconnectUserSessions(user.id, 'Ward assignment changed');
+      res.status(200).json({ ok: true, user });
     }
   );
 
@@ -75,6 +94,9 @@ export function createUserRouter() {
         userId: req.user.id,
         ipAddress: req.ip,
       });
+      if (req.body.isActive === false) {
+        getRealtime()?.disconnectUserSessions(targetUserId, 'User account deactivated');
+      }
 
       res.status(200).json({ ok: true, user });
     }

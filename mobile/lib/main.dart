@@ -144,6 +144,7 @@ class _SentinelWardAppState extends State<SentinelWardApp>
         _realtimeEnabled &&
         _currentUser.value != null) {
       _alarmController.ensureRealtimeConnected();
+      _alarmController.syncInitialAlerts();
     }
   }
 
@@ -174,6 +175,7 @@ class _SentinelWardAppState extends State<SentinelWardApp>
         }
       },
       onLoginRequested: () {
+        if (_currentUser.value == null) return;
         _currentUser.value = null;
         if (_realtimeEnabled) {
           _alarmController.stopSession();

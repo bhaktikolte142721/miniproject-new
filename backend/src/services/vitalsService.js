@@ -8,14 +8,15 @@ export function listVitals({
   telemetryStatus = null,
   from = null,
   to = null,
+  ward = null,
   limit = 50,
   offset = 0,
 } = {}) {
   const db = getDatabase();
 
   if (patientId !== null) {
-    const patientExists = db.prepare('SELECT id FROM patients WHERE id = ?').get(patientId);
-    if (!patientExists) {
+    const patient = db.prepare('SELECT ward FROM patients WHERE id = ?').get(patientId);
+    if (!patient || (ward !== null && patient.ward !== ward)) {
       throw new AppError('Patient not found', {
         statusCode: 404,
         code: 'PATIENT_NOT_FOUND',
@@ -25,6 +26,10 @@ export function listVitals({
 
   const conditions = [];
   const params = [];
+  if (ward !== null) {
+    conditions.push('p.ward = ?');
+    params.push(ward);
+  }
 
   if (patientId !== null) {
     conditions.push('pv.patient_id = ?');

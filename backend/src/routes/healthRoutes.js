@@ -22,6 +22,14 @@ export function createHealthRouter({ getRealtimeClientCount }) {
     });
   });
 
+  // Authenticated clinical thresholds for logged-in nurses & admins (keeps /api/health minimal)
+  router.get('/thresholds', requireAuth, (_req, res) => {
+    res.status(200).json({
+      ok: true,
+      clinicalThresholds: CLINICAL_THRESHOLDS,
+    });
+  });
+
   // Detailed operational diagnostics strictly for authenticated admins
   router.get('/details', requireAuth, requireRole('admin'), (_req, res) => {
     const dbHealth = checkDatabaseHealth();

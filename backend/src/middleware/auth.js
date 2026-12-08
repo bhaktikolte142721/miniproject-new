@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { env } from '../config/env.js';
+import { getBrowserSession, isTrustedBrowserOrigin } from '../config/browserSession.js';
 import { getDatabase } from '../db/connection.js';
 import { verifyAccessToken } from '../services/authService.js';
 import { AppError } from './errorHandler.js';
@@ -20,24 +20,25 @@ export function hashIngestToken(token) {
  * Require a valid, non-revoked JWT for an active user.
  */
 export function requireAuth(req, _res, next) {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return next(
-      new AppError('Authentication required', {
-        statusCode: 401,
-        code: 'AUTH_REQUIRED',
-      })
-    );
+  const authorization = req.headers.authorization;
+  const cookieToken = authorization === undefined ? getBrowserSession(req) : null;
+  const token = authorization?.startsWith('Bearer ')
+    ? authorization.slice('Bearer '.length).trim()
+    : cookieToken;
+
+  if (!token) {
+    return next(new AppError('Authentication required', {
+      statusCode: 401,
+      code: 'AUTH_REQUIRED',
+    }));
   }
 
-  const token = authHeader.slice('Bearer '.length).trim();
-  if (!token) {
-    return next(
-      new AppError('Authentication token missing', {
-        statusCode: 401,
-        code: 'AUTH_REQUIRED',
-      })
-    );
+  if (cookieToken && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) &&
+      !isTrustedBrowserOrigin(req)) {
+    return next(new AppError('Trusted browser origin required', {
+      statusCode: 403,
+      code: 'BROWSER_ORIGIN_FORBIDDEN',
+    }));
   }
 
   try {
@@ -79,8 +80,7 @@ export function requireRole(...allowedRoles) {
 
 /**
  * Authenticate hardware telemetry ingestion from a registered ESP32 gateway.
- * Verifies X-Device-Token against the gateway's stored ingest_key_hash or
- * the configured DEVICE_INGEST_TOKEN environment secret.
+ * Verifies X-Device-Token against the gateway's own stored ingest key hash.
  */
 export function requireDeviceIngest(req, _res, next) {
   const deviceToken = req.headers['x-device-token'];
@@ -141,11 +141,10 @@ export function requireDeviceIngest(req, _res, next) {
     gateway.ingest_key_hash.length > 0 &&
     timingSafeEqualStrings(incomingHash, gateway.ingest_key_hash);
 
-  const envToken = env.auth.deviceIngestToken || process.env.DEVICE_INGEST_TOKEN?.trim() || '';
-  const matchesEnvToken =
-    envToken.length > 0 && timingSafeEqualStrings(deviceToken.trim(), envToken);
-
-  if (!matchesDeviceHash && !matchesEnvToken) {
+  const duplicateKey = matchesDeviceHash && db.prepare(
+    "SELECT id FROM devices WHERE device_type = 'esp32_gateway' AND ingest_key_hash = ? AND id != ?"
+  ).get(incomingHash, gateway.id);
+  if (!matchesDeviceHash || duplicateKey) {
     return next(
       new AppError('Invalid device ingest credentials', {
         statusCode: 401,

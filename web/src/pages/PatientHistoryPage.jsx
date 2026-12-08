@@ -7,7 +7,7 @@ import { HistorySummaryCard } from '../components/history/HistorySummaryCard.jsx
 import { HistoryVitalsTable, interpretVitalHistoryRow } from '../components/history/HistoryVitalsTable.jsx';
 import { PatientVitalTrendsCard } from '../components/patient-detail/PatientVitalTrendsCard.jsx';
 import { useAuth } from '../hooks/useAuth.jsx';
-import { checkBackendHealth } from '../services/authService.js';
+import { fetchClinicalThresholds } from '../services/authService.js';
 import { connectWardRealtime } from '../services/realtimeClient.js';
 import {
   fetchActiveAlerts,
@@ -78,13 +78,13 @@ export function PatientHistoryPage() {
     setErrorMessage('');
 
     Promise.all([
-      checkBackendHealth().catch(() => null),
+      fetchClinicalThresholds().catch(() => null),
       fetchAllPatients(200),
       fetchActiveAlerts(50).catch(() => ({ alerts: [] })),
     ])
-      .then(([healthRes, patientsRes, activeAlertsRes]) => {
+      .then(([thresholdsRes, patientsRes, activeAlertsRes]) => {
         if (!active) return;
-        const thresholds = healthRes?.clinicalThresholds || null;
+        const thresholds = thresholdsRes?.clinicalThresholds || null;
         if (thresholds) {
           setClinicalThresholds(thresholds);
           if (thresholds.telemetry?.staleAfterSeconds > 0) {
@@ -353,7 +353,7 @@ export function PatientHistoryPage() {
   }
 
   async function handleLogout() {
-    await logout();
+    if (!(await logout())) return;
     navigate('/login', { replace: true });
   }
 

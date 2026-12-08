@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
+import { requireWardScope } from '../middleware/wardAccess.js';
 import {
   parsePagination,
   parsePositiveInt,
@@ -16,7 +17,7 @@ import {
 export function createDeviceRouter({ getRealtime }) {
   const router = Router();
 
-  router.use(requireAuth, requireRole('nurse', 'admin'));
+  router.use(requireAuth, requireRole('nurse', 'admin'), requireWardScope);
 
   router.get('/', (req, res) => {
     const { limit, offset } = parsePagination(req.query);
@@ -39,13 +40,13 @@ export function createDeviceRouter({ getRealtime }) {
       );
     }
 
-    const devices = listDevices({ deviceType, status, limit, offset });
+    const devices = listDevices({ deviceType, status, ward: req.wardScope, limit, offset });
     res.status(200).json({ ok: true, devices, pagination: { limit, offset, count: devices.length } });
   });
 
   router.get('/:id', (req, res) => {
     const deviceId = parsePositiveInt(req.params.id, 'id');
-    const device = getDeviceById(deviceId);
+    const device = getDeviceById(deviceId, { ward: req.wardScope });
     res.status(200).json({ ok: true, device });
   });
 

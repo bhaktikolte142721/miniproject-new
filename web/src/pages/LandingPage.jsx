@@ -7,7 +7,7 @@ import {
 } from '../components/activity/activityFormatters.js';
 import { PatientTrendsChart } from '../components/landing/PatientTrendsChart.jsx';
 import { useAuth } from '../hooks/useAuth.jsx';
-import { checkBackendHealth } from '../services/authService.js';
+import { checkBackendHealth, fetchClinicalThresholds } from '../services/authService.js';
 import { connectWardRealtime } from '../services/realtimeClient.js';
 import {
   acknowledgeWardAlert,
@@ -96,9 +96,6 @@ export function LandingPage() {
       .then((res) => {
         if (!active) return;
         setSystemOnline(Boolean(res?.ok));
-        if (res?.clinicalThresholds?.telemetry?.staleAfterSeconds > 0) {
-          setStaleAfterSeconds(res.clinicalThresholds.telemetry.staleAfterSeconds);
-        }
       })
       .catch(() => {
         if (active) setSystemOnline(false);
@@ -112,11 +109,15 @@ export function LandingPage() {
     if (!isAuthenticated) return;
     setIsLoadingData(true);
     try {
-      const [patRes, alertRes, actRes] = await Promise.all([
+      const [thresholdsRes, patRes, alertRes, actRes] = await Promise.all([
+        fetchClinicalThresholds().catch(() => null),
         fetchActivePatients(20).catch(() => ({ patients: [] })),
         fetchActiveAlerts(20).catch(() => ({ alerts: [] })),
         fetchNurseActivity({ limit: 5 }).catch(() => ({ activity: [] })),
       ]);
+      if (thresholdsRes?.clinicalThresholds?.telemetry?.staleAfterSeconds > 0) {
+        setStaleAfterSeconds(thresholdsRes.clinicalThresholds.telemetry.staleAfterSeconds);
+      }
       setPatients(patRes?.patients || []);
       setAlerts(alertRes?.alerts || []);
       setActivities(actRes?.activity || []);

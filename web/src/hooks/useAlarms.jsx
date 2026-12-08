@@ -39,6 +39,7 @@ export function AlarmProvider({ children }) {
   const [testAlarm, setTestAlarm] = useState(null);
   const [audioBlocked, setAudioBlocked] = useState(false);
   const [audioError, setAudioError] = useState('');
+  const prevWsStatusRef = useRef('disconnected');
 
   useEffect(() => {
     const unsubBlocked = alarmAudio.subscribeBlockedState(setAudioBlocked);
@@ -81,7 +82,17 @@ export function AlarmProvider({ children }) {
     syncInitialAlarmState();
 
     const disconnect = connectWardRealtime({
-      onStatusChange: (nextStatus) => setWsStatus(nextStatus),
+      onStatusChange: (nextStatus) => {
+        const previous = prevWsStatusRef.current;
+        prevWsStatusRef.current = nextStatus;
+        setWsStatus(nextStatus);
+        if (
+          nextStatus === 'connected' &&
+          (previous === 'reconnecting' || previous === 'disconnected')
+        ) {
+          syncInitialAlarmState();
+        }
+      },
       onEvent: (message) => {
         const { type, payload } = message || {};
         if (!type || !payload) return;

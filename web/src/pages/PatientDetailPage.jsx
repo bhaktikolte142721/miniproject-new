@@ -12,7 +12,7 @@ import { PatientVitalTrendsCard } from '../components/patient-detail/PatientVita
 import { UpdateNotesModal } from '../components/patient-detail/UpdateNotesModal.jsx';
 import { useAlarms } from '../hooks/useAlarms.jsx';
 import { useAuth } from '../hooks/useAuth.jsx';
-import { checkBackendHealth } from '../services/authService.js';
+import { fetchClinicalThresholds } from '../services/authService.js';
 import { connectWardRealtime } from '../services/realtimeClient.js';
 import {
   fetchPatientAlerts,
@@ -89,15 +89,15 @@ export function PatientDetailPage() {
       const toIso = new Date().toISOString();
       const fromIso = new Date(Date.now() - hours * 3600_000).toISOString();
 
-      const [healthRes, patRes, recentRes, trendRes, alertsRes] = await Promise.all([
-        checkBackendHealth().catch(() => null),
+      const [thresholdsRes, patRes, recentRes, trendRes, alertsRes] = await Promise.all([
+        fetchClinicalThresholds().catch(() => null),
         fetchPatientDetails(patientId),
         fetchPatientVitals(patientId, 20),
         fetchPatientVitals(patientId, 200, { from: fromIso, to: toIso }),
         fetchPatientAlerts(patientId, 20),
       ]);
 
-      const backendStale = healthRes?.clinicalThresholds?.telemetry?.staleAfterSeconds;
+      const backendStale = thresholdsRes?.clinicalThresholds?.telemetry?.staleAfterSeconds;
       if (typeof backendStale === 'number' && backendStale > 0) {
         setStaleAfterSeconds(backendStale);
       }
@@ -266,7 +266,7 @@ export function PatientDetailPage() {
   }
 
   async function handleLogout() {
-    await logout();
+    if (!(await logout())) return;
     navigate('/login', { replace: true });
   }
 

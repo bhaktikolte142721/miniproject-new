@@ -16,8 +16,10 @@
    - `esp32_gateway/`: ESP32 + nRF24L01 Wi-Fi gateway forwarding telemetry to the backend.
 5. **Mobile App (`mobile/`)**: Flutter client consuming the same backend APIs and real-time feed.
 
-## Authorization & RBAC Scope (Single-Ward Model)
+## Sessions and ward permissions
 
-- **Role Separation:** User management (`/api/users`), admin diagnostics (`/api/health/details`), and hardware device registration/updates (`/api/devices` `POST`/`PATCH`) require the `admin` role. Clinical ward endpoints (`/api/patients`, `/api/vitals`, `/api/alerts`, `/api/activity`, `/ws`) require an active authenticated `nurse` or `admin` user.
-- **Accepted Single-Ward Assumption:** SENTINEL-Ward is designed for a single monitored clinical ward where on-duty nurses and charge admins require shared visibility and cross-coverage across all ward patients and alarms.
-- **Architectural Limitation:** Authenticated `nurse` accounts are not currently isolated by per-ward or per-nurse patient assignment (`ward_id` / assignment table scoping). Multi-ward or multi-tenant hospital deployments should add explicit ward-membership / patient-assignment authorization checks on REST endpoints and WebSocket room subscriptions.
+The browser uses an HttpOnly, SameSite session cookie. In production it is also Secure, and the Railway container serves the website, API and WebSocket on one origin. For local development, start the backend and Vite separately. Vite proxies `/api` and `/ws` to `http://127.0.0.1:3000` by default. Set `SENTINEL_DEV_API_TARGET` in `web/.env` to use a different development backend. The Flutter app continues to use bearer tokens.
+
+The default single-ward configuration preserves shared nurse access. For multi-ward deployments, first assign each nurse a ward using `PATCH /api/users/:id/ward` with `{ "ward": "Ward A" }` as an administrator, then set `ENFORCE_WARD_SCOPE=true`. Ward names must match patient records. Unassigned nurses cannot access clinical data in this mode. Admins retain access across wards and manage device assignments and patient transfers.
+
+Each telemetry gateway needs its own ingest key. Register the sensor under that gateway and assign the sensor to the patient before accepting readings.

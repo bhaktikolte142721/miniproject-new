@@ -43,6 +43,7 @@ export const env = Object.freeze({
   nodeEnv,
   port: parseInteger(process.env.PORT, 3000),
   host: process.env.HOST?.trim() || defaultHost,
+  enforceWardScope: process.env.ENFORCE_WARD_SCOPE === 'true',
   trustProxy: nodeEnv === 'production',
   databasePath: resolvedDbPath,
   migrationsDir: path.join(repoRoot, 'database', 'migrations'),
@@ -51,6 +52,5 @@ export const env = Object.freeze({
   auth: Object.freeze({
     jwtSecret: process.env.JWT_SECRET?.trim() || '',
     jwtExpiresIn: process.env.JWT_EXPIRES_IN?.trim() || '8h',
-    deviceIngestToken: process.env.DEVICE_INGEST_TOKEN?.trim() || '',
   }),
 });

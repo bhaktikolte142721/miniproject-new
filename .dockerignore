@@ -6,7 +6,10 @@ backend/.env.*
 backend/node_modules
 backend/tests
 database/data
-web
+web/node_modules
+web/dist
+web/.env
+web/.env.*
 mobile
 firmware
 docs

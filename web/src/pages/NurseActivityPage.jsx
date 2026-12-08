@@ -30,6 +30,8 @@ const KNOWN_ACTION_OPTIONS = [
   'patient_status_changed',
   'login',
   'logout',
+  'login_failed',
+  'login_rate_limited',
   'device_registered',
   'device_updated',
   'user_created',
@@ -418,7 +420,7 @@ export function NurseActivityPage() {
   }
 
   async function handleLogout() {
-    await logout();
+    if (!(await logout())) return;
     navigate('/login', { replace: true });
   }
 

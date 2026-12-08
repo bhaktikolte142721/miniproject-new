@@ -156,15 +156,32 @@ function buildAlertSpecs({ evaluation, heartRate, spo2 }) {
   return specs;
 }
 
-export function ingestTelemetry(payload, gatewayDevice, { ipAddress = null } = {}, realtime = null) {
+const MAX_FUTURE_CLOCK_SKEW_MS = 60_000;
+
+export function ingestTelemetry(
+  payload, gatewayDevice, { ipAddress = null, enforceDeviceBinding = false } = {}, realtime = null
+) {
   const db = getDatabase();
+  const now = new Date();
 
   const heartRate = payload.heartRate ?? null;
   const spo2 = payload.spo2 ?? null;
   const signalQuality = payload.signalQuality ?? null;
-  const recordedAt = payload.recordedAt
-    ? new Date(payload.recordedAt).toISOString()
-    : new Date().toISOString();
+
+  let recordedDate = now;
+  if (payload.recordedAt) {
+    recordedDate = new Date(payload.recordedAt);
+    if (recordedDate.getTime() - now.getTime() > MAX_FUTURE_CLOCK_SKEW_MS) {
+      throw new AppError(
+        'Telemetry recordedAt timestamp cannot be more than 60 seconds in the future',
+        {
+          statusCode: 400,
+          code: 'FUTURE_TIMESTAMP_NOT_ALLOWED',
+        }
+      );
+    }
+  }
+  const recordedAt = recordedDate.toISOString();
 
   let requestedTelemetryStatus = payload.telemetryStatus;
   if (!requestedTelemetryStatus) {
@@ -189,6 +206,16 @@ export function ingestTelemetry(payload, gatewayDevice, { ipAddress = null } = {
     nodeDevice,
   });
 
+  if (enforceDeviceBinding &&
+      (!nodeDevice || nodeDevice.parent_gateway_id !== gatewayDevice.id ||
+       patient.assigned_device_id !== nodeDevice.id ||
+       (payload.patientCode && payload.patientCode.trim() !== patient.patient_code))) {
+    throw new AppError('Telemetry must come from the sensor assigned to this patient and gateway', {
+      statusCode: 403,
+      code: 'TELEMETRY_BINDING_REQUIRED',
+    });
+  }
+
   const evaluation = evaluateClinicalStatus({
     heartRate,
     spo2,
@@ -211,6 +238,20 @@ export function ingestTelemetry(payload, gatewayDevice, { ipAddress = null } = {
   const alertSpecs = buildAlertSpecs({ evaluation, heartRate, spo2 });
 
   const txResult = db.transaction(() => {
+    const existingLatest = db
+      .prepare(
+        `SELECT id, recorded_at
+         FROM patient_vitals
+         WHERE patient_id = ?
+         ORDER BY recorded_at DESC, id DESC
+         LIMIT 1`
+      )
+      .get(patient.id);
+
+    const isLatestReading = !existingLatest || recordedAt >= existingLatest.recorded_at;
+    const shouldProcessOutOfOrderStale = !isLatestReading && evaluation.isStale;
+    const isOutOfOrderSuppressed = !isLatestReading && !shouldProcessOutOfOrderStale;
+
     const gatewayStatusChanged = gatewayDevice.status !== 'online';
     db.prepare(
       `UPDATE devices
@@ -221,7 +262,7 @@ export function ingestTelemetry(payload, gatewayDevice, { ipAddress = null } = {
     ).run(gatewayDevice.id);
 
     let nodeStatusChanged = false;
-    if (nodeDevice) {
+    if (nodeDevice && (isLatestReading || shouldProcessOutOfOrderStale)) {
       nodeStatusChanged = nodeDevice.status !== nextNodeStatus;
       db.prepare(
         `UPDATE devices
@@ -256,9 +297,27 @@ export function ingestTelemetry(payload, gatewayDevice, { ipAddress = null } = {
     const activeAlertIds = [];
     const resolvedAlertIds = [];
 
+    if (isOutOfOrderSuppressed) {
+      return {
+        vitalId,
+        outOfOrder: true,
+        gatewayStatusChanged,
+        nodeStatusChanged: false,
+        triggeredAlertIds,
+        activeAlertIds,
+        resolvedAlertIds,
+      };
+    }
+
+    const effectiveAlertSpecs = isLatestReading
+      ? alertSpecs
+      : alertSpecs.filter(
+          (spec) => spec.alertType === 'telemetry_stale' || spec.alertType === 'telemetry_missing'
+        );
+
     // 1. Deduplicate across all open episodes ('active' OR 'acknowledged'):
     //    never create a duplicate alert or re-trigger alarms while an ongoing episode continues.
-    for (const spec of alertSpecs) {
+    for (const spec of effectiveAlertSpecs) {
       const existingOpen = db
         .prepare(
           `SELECT id, status FROM alerts
@@ -318,10 +377,13 @@ export function ingestTelemetry(payload, gatewayDevice, { ipAddress = null } = {
       }
     }
 
-    // 2. Clinical recovery: only when fresh valid telemetry arrives, resolve any open
+    // 2. Clinical recovery: only when fresh valid telemetry arrives IN ORDER, resolve any open
     //    episodes whose underlying abnormal or stale condition has returned to normal.
     const isFreshValidTelemetry =
-      storedTelemetryStatus === 'valid' && !evaluation.isStale && !evaluation.isMissing;
+      isLatestReading &&
+      storedTelemetryStatus === 'valid' &&
+      !evaluation.isStale &&
+      !evaluation.isMissing;
 
     if (isFreshValidTelemetry) {
       const openAlerts = db
@@ -382,6 +444,7 @@ export function ingestTelemetry(payload, gatewayDevice, { ipAddress = null } = {
 
     return {
       vitalId,
+      outOfOrder: false,
       gatewayStatusChanged,
       nodeStatusChanged,
       triggeredAlertIds,
@@ -434,10 +497,12 @@ export function ingestTelemetry(payload, gatewayDevice, { ipAddress = null } = {
       });
     }
 
-    realtime.broadcast(REALTIME_EVENTS.VITALS_UPDATE, {
-      vital: storedVital,
-      evaluation,
-    });
+    if (!txResult.outOfOrder) {
+      realtime.broadcast(REALTIME_EVENTS.VITALS_UPDATE, {
+        vital: storedVital,
+        evaluation,
+      });
+    }
 
     for (const alert of triggeredAlerts) {
       realtime.broadcast(REALTIME_EVENTS.CRITICAL_ALARM, { alert });
@@ -451,6 +516,7 @@ export function ingestTelemetry(payload, gatewayDevice, { ipAddress = null } = {
   return {
     vital: storedVital,
     evaluation,
+    outOfOrder: txResult.outOfOrder,
     triggeredAlerts,
     activeAlerts,
     resolvedAlerts,

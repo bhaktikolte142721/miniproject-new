@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
+import { assertWardAccess, requireWardScope } from '../middleware/wardAccess.js';
 import {
   parseDateRange,
   parseOptionalPositiveInt,
@@ -18,7 +19,7 @@ import {
 export function createAlertRouter({ getRealtime }) {
   const router = Router();
 
-  router.use(requireAuth, requireRole('nurse', 'admin'));
+  router.use(requireAuth, requireRole('nurse', 'admin'), requireWardScope);
 
   router.get('/', (req, res) => {
     const patientId = parseOptionalPositiveInt(req.query.patientId, 'patientId');
@@ -60,6 +61,7 @@ export function createAlertRouter({ getRealtime }) {
     }
 
     const alerts = listAlerts({
+      ward: req.wardScope,
       status,
       severity,
       patientId,
@@ -80,6 +82,7 @@ export function createAlertRouter({ getRealtime }) {
   router.get('/:id', (req, res) => {
     const alertId = parsePositiveInt(req.params.id, 'id');
     const alert = getAlertById(alertId);
+    assertWardAccess(req.wardScope, alert.ward, 'ALERT_NOT_FOUND');
     res.status(200).json({ ok: true, alert });
   });
 
@@ -90,6 +93,9 @@ export function createAlertRouter({ getRealtime }) {
     }),
     (req, res) => {
       const alertId = parsePositiveInt(req.params.id, 'id');
+      if (req.wardScope !== null) {
+        assertWardAccess(req.wardScope, getAlertById(alertId).ward, 'ALERT_NOT_FOUND');
+      }
       const alert = acknowledgeAlert(
         alertId,
         { note: req.body?.note ?? null },
@@ -107,6 +113,9 @@ export function createAlertRouter({ getRealtime }) {
     }),
     (req, res) => {
       const alertId = parsePositiveInt(req.params.id, 'id');
+      if (req.wardScope !== null) {
+        assertWardAccess(req.wardScope, getAlertById(alertId).ward, 'ALERT_NOT_FOUND');
+      }
       const alert = resolveAlert(
         alertId,
         { note: req.body?.note ?? null },

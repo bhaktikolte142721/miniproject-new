@@ -45,12 +45,17 @@ export function listAlerts({
   alertType = null,
   from = null,
   to = null,
+  ward = null,
   limit = 50,
   offset = 0,
 } = {}) {
   const db = getDatabase();
   const conditions = [];
   const params = [];
+  if (ward !== null) {
+    conditions.push('p.ward = ?');
+    params.push(ward);
+  }
 
   if (status) {
     conditions.push('a.status = ?');

@@ -178,10 +178,10 @@ test('End-to-end backend auth, RBAC, CRUD, telemetry, clinical logic, alerts, au
   assert.equal(adminHealthDetails.json.ok, true);
   assert.equal(adminHealthDetails.json.database.connected, true);
   assert.equal(adminHealthDetails.json.database.foreignKeysEnabled, true);
-  assert.equal(adminHealthDetails.json.database.appliedMigrationsCount, 2);
+  assert.equal(adminHealthDetails.json.database.appliedMigrationsCount, 3);
   assert.equal(
     adminHealthDetails.json.database.latestMigration,
-    '002_auth_token_revocations.sql'
+    '003_user_wards.sql'
   );
   assert.equal('databasePath' in adminHealthDetails.json.database, false);
   assert.ok(adminHealthDetails.json.realtime);
@@ -385,7 +385,7 @@ test('End-to-end backend auth, RBAC, CRUD, telemetry, clinical logic, alerts, au
   const unknownPatient = await request('/api/telemetry/ingest', {
     method: 'POST',
     headers: { 'X-Device-Token': gatewayIngestKey },
-    body: { gatewayUid: 'ESP32-GW-01', patientId: 99999, heartRate: 75, spo2: 98 },
+    body: { gatewayUid: 'ESP32-GW-01', nodeUid: 'NODE-PM-01', patientId: 99999, heartRate: 75, spo2: 98 },
   });
   assert.equal(unknownPatient.status, 404);
 
@@ -683,15 +683,11 @@ test('WebSocket /ws enforces JWT authentication at HTTP upgrade boundary', async
     401
   );
 
-  // 5. Desktop-style Sec-WebSocket-Protocol auth -> accepted & echoes only sentinel-auth
-  const desktopWs = new WebSocket(wsUrl, ['sentinel-auth', `sentinel-bearer.${activeNurseToken}`]);
-  const desktopAck = await new Promise((resolve, reject) => {
-    desktopWs.once('error', reject);
-    desktopWs.once('message', (raw) => resolve(JSON.parse(raw.toString())));
-  });
-  assert.equal(desktopWs.protocol, 'sentinel-auth');
-  assert.equal(desktopAck.type, 'connection_ack');
-  desktopWs.close();
+  // Legacy browser credentials in the subprotocol are no longer accepted.
+  assert.equal(
+    await expectRejectedUpgrade(wsUrl, ['sentinel-auth', `sentinel-bearer.${activeNurseToken}`]),
+    401
+  );
 
   // 6. Admin Bearer header auth -> accepted & receives connection_ack
   const adminWs = new WebSocket(wsUrl, {
@@ -935,4 +931,70 @@ test('POST /api/auth/login enforces rate limiting and prevents account-status en
       fs.rmSync(rlDir, { recursive: true, force: true });
     }
   }
+});
+
+test('HTTP method restrictions on / and /api reject unsupported methods with 405 while preserving API CORS and endpoints', async () => {
+  for (const endpoint of ['/', '/api']) {
+    const getRes = await request(endpoint);
+    assert.equal(getRes.status, 200);
+    assert.equal(getRes.headers.get('allow'), 'GET, HEAD, OPTIONS');
+    assert.deepEqual(getRes.json, { ok: true, service: 'sentinel-ward-backend' });
+
+    const optNoOrigin = await request(endpoint, { method: 'OPTIONS' });
+    assert.equal(optNoOrigin.status, 204);
+    assert.equal(optNoOrigin.headers.get('allow'), 'GET, HEAD, OPTIONS');
+    const acamNoOrigin = optNoOrigin.headers.get('access-control-allow-methods') || '';
+    assert.equal(/\b(POST|PUT|PATCH|DELETE)\b/.test(acamNoOrigin), false);
+
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+      const denied = await request(endpoint, {
+        method,
+        body: { probe: true },
+      });
+      assert.equal(denied.status, 405, `${method} ${endpoint} should return 405`);
+      assert.equal(denied.headers.get('allow'), 'GET, HEAD, OPTIONS');
+      assert.equal(denied.json.error.code, 'METHOD_NOT_ALLOWED');
+    }
+  }
+
+  // Allowed origin OPTIONS on /api advertises only GET,HEAD,OPTIONS
+  const apiOptAllowed = await request('/api', {
+    method: 'OPTIONS',
+    headers: { Origin: 'http://localhost:5173' },
+  });
+  assert.equal(apiOptAllowed.status, 204);
+  assert.equal(apiOptAllowed.headers.get('access-control-allow-origin'), 'http://localhost:5173');
+  assert.equal(apiOptAllowed.headers.get('access-control-allow-methods'), 'GET,HEAD,OPTIONS');
+
+  // Disallowed origin OPTIONS on /api is rejected by CORS
+  const apiOptBlocked = await request('/api', {
+    method: 'OPTIONS',
+    headers: { Origin: 'https://untrusted.example' },
+  });
+  assert.equal(apiOptBlocked.status, 403);
+  assert.equal(apiOptBlocked.json.error.code, 'CORS_ORIGIN_FORBIDDEN');
+
+  // Legitimate API CORS preflight preserves GET,POST,PATCH,OPTIONS and excludes PUT/DELETE
+  const patientsOpt = await request('/api/patients', {
+    method: 'OPTIONS',
+    headers: { Origin: 'http://localhost:5173' },
+  });
+  assert.equal(patientsOpt.status, 204);
+  assert.equal(patientsOpt.headers.get('access-control-allow-origin'), 'http://localhost:5173');
+  assert.equal(patientsOpt.headers.get('access-control-allow-methods'), 'GET,POST,PATCH,OPTIONS');
+
+  // Unsupported PUT/DELETE on actual resource routes never execute or mutate state
+  const adminLogin = await request('/api/auth/login', {
+    method: 'POST',
+    body: { username: adminUsername, password: adminPassword },
+  });
+  assert.equal(adminLogin.status, 200);
+  const token = adminLogin.json.token;
+
+  for (const method of ['PUT', 'DELETE']) {
+    const res = await request('/api/patients/1', { method, token });
+    assert.equal(res.status, 404);
+  }
+  const verifyPatient = await request('/api/patients/1', { token });
+  assert.equal(verifyPatient.status, 200);
 });

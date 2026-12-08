@@ -140,6 +140,55 @@ void main() {
     );
   });
 
+  testWidgets('initial login route does not notify alarms during widget build',
+      (WidgetTester tester) async {
+    final storage = InMemoryTokenStorage();
+    final apiClient = ApiClient(
+      config: const ApiConfig.local(),
+      tokenStorage: storage,
+      httpClient: MockClient(
+        (_) async => http.Response(
+          jsonEncode({
+            'ok': true,
+            'alerts': [],
+            'pagination': {'limit': 200, 'offset': 0, 'count': 0},
+          }),
+          200,
+        ),
+      ),
+    );
+    final realtimeClient = RealtimeClient(
+      config: const ApiConfig.local(),
+      tokenStorage: storage,
+      connector: (_, _) async => _FakeRealtimeChannel(),
+    );
+    final alarmController = AlarmController(
+      alertsApiService: AlertsApiService(apiClient),
+      realtimeClient: realtimeClient,
+      audioService: AlarmAudioService(
+        transport: _RecordingAlarmAudioTransport(),
+        hapticTrigger: (_) async {},
+      ),
+    );
+
+    await tester.pumpWidget(
+      SentinelWardApp(
+        initialRoute: AppRoutes.login,
+        apiClient: apiClient,
+        realtimeClient: realtimeClient,
+        alarmController: alarmController,
+        enableRealtime: true,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Welcome back'), findsOneWidget);
+
+    alarmController.dispose();
+    realtimeClient.dispose();
+    apiClient.close();
+  });
+
   test('RealtimeClient authenticates /ws with JWT, maintains one socket, decodes events, reconnects, and cleans up on disconnect',
       () async {
     final storage = InMemoryTokenStorage();
@@ -355,6 +404,26 @@ void main() {
     await channel.close();
     alarmController.dispose();
     realtimeClient.dispose();
+  });
+
+  test('haptic failures do not suppress critical alarm audio', () async {
+    final transport = _RecordingAlarmAudioTransport();
+    final audioService = AlarmAudioService(
+      transport: transport,
+      hapticTrigger: (_) async => throw StateError('Simulated haptic failure'),
+    );
+
+    await audioService.syncAlarmState(
+      sessionActive: true,
+      soundEnabled: true,
+      hasCritical: true,
+      hasWarning: false,
+    );
+
+    expect(transport.playedAssets, [AlarmAudioService.criticalAssetPath]);
+
+    await audioService.stopAll();
+    await audioService.dispose();
   });
 
   testWidgets(
@@ -846,5 +915,95 @@ void main() {
     await controller.stopSession();
     controller.dispose();
     client.dispose();
+  });
+
+  test('AlarmController resyncs alarms missed during reconnect when an earlier snapshot is in flight',
+      () async {
+    final storage = InMemoryTokenStorage();
+    await storage.saveToken('recovery-jwt');
+
+    final firstSnapshotRequestsStarted = Completer<void>();
+    final releaseFirstSnapshot = Completer<void>();
+    final recoverySnapshotRequestsFinished = Completer<void>();
+    var alertRequestCount = 0;
+    final missedAlarm = alertPayload(id: 991, patientId: 102);
+
+    final apiClient = ApiClient(
+      config: const ApiConfig.local(),
+      tokenStorage: storage,
+      httpClient: MockClient((request) async {
+        if (request.url.path != '/api/alerts') {
+          return http.Response('{}', 404);
+        }
+
+        alertRequestCount += 1;
+        if (alertRequestCount <= 2) {
+          if (alertRequestCount == 2) {
+            firstSnapshotRequestsStarted.complete();
+          }
+          await releaseFirstSnapshot.future;
+          return http.Response(
+            jsonEncode({
+              'ok': true,
+              'alerts': [],
+              'pagination': {'limit': 200, 'offset': 0, 'count': 0},
+            }),
+            200,
+          );
+        }
+
+        if (alertRequestCount == 4) {
+          recoverySnapshotRequestsFinished.complete();
+        }
+        return http.Response(
+          jsonEncode({
+            'ok': true,
+            'alerts': [missedAlarm],
+            'pagination': {'limit': 200, 'offset': 0, 'count': 1},
+          }),
+          200,
+        );
+      }),
+    );
+
+    final channels = <_FakeRealtimeChannel>[];
+    final realtimeClient = RealtimeClient(
+      config: const ApiConfig.local(),
+      tokenStorage: storage,
+      connector: (_, _) async {
+        final channel = _FakeRealtimeChannel();
+        channels.add(channel);
+        return channel;
+      },
+    );
+    final audioService = AlarmAudioService(
+      transport: _RecordingAlarmAudioTransport(),
+      hapticTrigger: (_) async {},
+    );
+    final controller = AlarmController(
+      alertsApiService: AlertsApiService(apiClient),
+      realtimeClient: realtimeClient,
+      audioService: audioService,
+    );
+
+    final startSession = controller.startSession();
+    await firstSnapshotRequestsStarted.future;
+
+    await channels.first.close();
+    await controller.ensureRealtimeConnected();
+    expect(channels, hasLength(2));
+
+    releaseFirstSnapshot.complete();
+    await startSession;
+    await recoverySnapshotRequestsFinished.future;
+    await Future<void>.delayed(Duration.zero);
+
+    expect(controller.activeAlarms.map((alarm) => alarm.id), contains(991));
+
+    await controller.stopSession();
+    controller.dispose();
+    realtimeClient.dispose();
+    await audioService.dispose();
+    apiClient.close();
   });
 }

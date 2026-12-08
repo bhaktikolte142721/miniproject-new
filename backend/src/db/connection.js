@@ -19,6 +19,7 @@ export function getDatabase() {
   const db = new Database(env.databasePath);
   db.pragma('foreign_keys = ON');
   db.pragma('journal_mode = WAL');
+  db.pragma('synchronous = NORMAL');
   db.pragma('busy_timeout = 5000');
 
   dbInstance = db;

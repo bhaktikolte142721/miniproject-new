@@ -15,8 +15,8 @@ export function createApiRouter({ getRealtime, getRealtimeClientCount }) {
   const router = Router();
 
   router.use('/health', createHealthRouter({ getRealtimeClientCount }));
-  router.use('/auth', createAuthRouter());
-  router.use('/users', createUserRouter());
+  router.use('/auth', createAuthRouter({ getRealtime }));
+  router.use('/users', createUserRouter({ getRealtime }));
   router.use('/patients', createPatientRouter());
   router.use('/vitals', createVitalsRouter());
   router.use('/alerts', createAlertRouter({ getRealtime }));
@@ -25,7 +25,7 @@ export function createApiRouter({ getRealtime, getRealtimeClientCount }) {
   router.use('/telemetry', createTelemetryRouter({ getRealtime }));
 
   // Development-only simulation endpoint; excluded completely in production
-  if (env.nodeEnv !== 'production' && process.env.ENABLE_DEV_SIMULATION !== 'false') {
+  if (env.nodeEnv !== 'production' && !env.enforceWardScope && process.env.ENABLE_DEV_SIMULATION !== 'false') {
     router.use('/dev/simulation', createDevSimulationRouter({ getRealtime }));
   }
 

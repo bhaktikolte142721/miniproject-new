@@ -4,27 +4,28 @@ export function checkBackendHealth() {
   return apiRequest('/api/health', { skipUnauthorizedHandler: true });
 }
 
-export function loginWithCredentials({ username, password }) {
+export function fetchClinicalThresholds() {
+  return apiRequest('/api/health/thresholds', { skipUnauthorizedHandler: true });
+}
+
+export function loginWithCredentials({ username, password, rememberMe = false }) {
   return apiRequest('/api/auth/login', {
     method: 'POST',
-    body: { username, password },
-    token: null,
+    body: { username, password, rememberMe },
     skipUnauthorizedHandler: true,
   });
 }
 
-export function fetchCurrentUser(tokenOverride = undefined) {
+export function fetchCurrentUser() {
   return apiRequest('/api/auth/me', {
     method: 'GET',
-    token: tokenOverride,
     skipUnauthorizedHandler: true,
   });
 }
 
-export function logoutSession(tokenOverride = undefined) {
+export function logoutSession() {
   return apiRequest('/api/auth/logout', {
     method: 'POST',
-    token: tokenOverride,
     skipUnauthorizedHandler: true,
   });
 }

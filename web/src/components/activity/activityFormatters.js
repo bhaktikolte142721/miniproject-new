@@ -64,6 +64,20 @@ const ACTION_CONFIG = {
     categoryTone: 'system',
     icon: 'logout',
   },
+  login_failed: {
+    label: 'Failed Login',
+    tone: 'alert_ack',
+    categoryLabel: 'System Event',
+    categoryTone: 'system',
+    icon: 'warning',
+  },
+  login_rate_limited: {
+    label: 'Login Throttled',
+    tone: 'alert_ack',
+    categoryLabel: 'System Event',
+    categoryTone: 'system',
+    icon: 'warning',
+  },
   device_registered: {
     label: 'Device Registered',
     tone: 'system',
@@ -243,6 +257,14 @@ export function formatActivityDetails(item, patient = null) {
 
     case 'logout':
       return 'User logged out from the system';
+
+    case 'login_failed':
+      return `Failed login attempt (${meta.username || 'unknown'}${
+        meta.reason ? ` · ${String(meta.reason).replace(/_/g, ' ')}` : ''
+      })`;
+
+    case 'login_rate_limited':
+      return `Login rate limit triggered${meta.username ? ` (${meta.username})` : ''}`;
 
     case 'device_registered':
       return `Registered ${meta.deviceType || 'sensor'} ${meta.deviceUid || item.deviceUid || ''}`.trim();

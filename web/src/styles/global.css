@@ -5205,6 +5205,26 @@ body,
 }
 
 /* Global Floating Alarm Overlay */
+.global-ws-banner {
+  position: fixed;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(640px, calc(100vw - 28px));
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background-color: #7f1d1d;
+  border: 1.5px solid #ef4444;
+  color: #ffffff;
+  font-size: 0.86rem;
+  font-weight: 600;
+  box-shadow: 0 12px 32px rgba(8, 24, 40, 0.28);
+  z-index: 82;
+}
+
 .global-alarm-dock {
   position: fixed;
   top: 70px;
@@ -5898,4 +5918,183 @@ body,
   color: #334155;
   font-size: 11.5px;
   font-weight: 600;
+}
+
+/* ==========================================================================
+   Mobile Viewport Overrides (360px, 390px, 430px)
+   ========================================================================== */
+
+@media (max-width: 640px) {
+  html,
+  body {
+    overflow-x: hidden;
+  }
+
+  /* Shared App Shell, Topbar & Global Alarm Dock */
+  .dash-topbar {
+    padding: 0 12px;
+    gap: 8px;
+  }
+
+  .dash-topbar__right {
+    gap: 8px;
+  }
+
+  .dash-topbar__menu-btn,
+  .dash-topbar__bell,
+  .dash-topbar__sound-btn {
+    width: 42px;
+    height: 42px;
+  }
+
+  .dash-main {
+    padding: 16px 14px 28px;
+  }
+
+  .dash-page-header__title {
+    font-size: 24px;
+  }
+
+  .global-alarm-dock {
+    left: 12px;
+    right: 12px;
+    width: auto;
+  }
+
+  .global-alarm-dock__pager-btn,
+  .global-alarm-dock__min-btn {
+    width: 36px;
+    height: 36px;
+  }
+
+  .global-alarm-dock__btn-primary,
+  .global-alarm-dock__btn-secondary {
+    min-height: 42px;
+  }
+
+  /* Landing Page */
+  .landing-container {
+    padding: 0 16px;
+  }
+
+  .landing-hero__title {
+    font-size: 30px;
+  }
+
+  .landing-nav__link {
+    padding: 10px 4px;
+  }
+
+  .landing-nav__login-btn {
+    min-height: 42px;
+    padding: 8px 14px;
+  }
+
+  .landing-trends-card__empty {
+    inset: 0 16px 20px 16px;
+  }
+
+  /* Login Page */
+  .login-field__toggle {
+    right: 4px;
+    width: 40px;
+    height: 40px;
+  }
+
+  /* Live Ward Dashboard */
+  .dash-patient-row__trigger {
+    grid-template-columns: 64px 1fr 1fr;
+    gap: 10px 12px;
+    padding: 12px;
+  }
+
+  .dash-patient-row__bed-badge {
+    width: 64px;
+    height: 62px;
+  }
+
+  .dash-patient-row__trigger > :nth-child(2) {
+    grid-column: 2 / -1;
+  }
+
+  .dash-patient-row__trigger > :nth-child(3) {
+    grid-column: 1 / 3;
+  }
+
+  .dash-patient-row__trigger > :nth-child(4) {
+    grid-column: 3 / 4;
+  }
+
+  .dash-patient-row__status-col {
+    grid-column: 1 / -1;
+    align-items: flex-start;
+  }
+
+  /* Patients & Beds + Shared Tables */
+  .pb-table-card {
+    padding: 12px;
+  }
+
+  .pb-table thead th,
+  .pb-table tbody td {
+    padding: 9px 10px;
+  }
+
+  .pb-page-btn {
+    min-width: 40px;
+    min-height: 40px;
+  }
+
+  /* Patient Detail */
+  .pd-identity-banner__meta {
+    flex-wrap: wrap;
+    gap: 12px 18px;
+  }
+
+  /* Alerts */
+  .al-select {
+    flex: 1 1 140px;
+  }
+
+  .al-ack-btn,
+  .al-resolve-btn {
+    min-height: 40px;
+    padding: 0 14px;
+  }
+
+  /* Patient History */
+  .hs-patient-select {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .hs-view-history-btn {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  .hs-summary-table th,
+  .hs-summary-table td {
+    padding: 9px 8px;
+  }
+
+  /* Nurse Activity */
+  .na-search {
+    width: 100%;
+    min-width: 0;
+  }
+}
+
+@media (max-width: 480px) {
+  .login-panel {
+    padding: 24px 16px;
+  }
+
+  .dash-topbar__user-meta {
+    display: none;
+  }
+
+  .dash-topbar__profile-btn {
+    padding: 2px;
+  }
 }

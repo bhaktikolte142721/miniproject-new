@@ -19,8 +19,7 @@ import 'package:sentinel_ward_mobile/widgets/sentinel_status_indicator.dart';
 import 'package:sentinel_ward_mobile/widgets/sentinel_text_field.dart';
 
 void main() {
-  testWidgets(
-      'App launches at /login, blocks unauthenticated protected routes, and completes authenticated ward flow',
+  testWidgets('App launches at LoginScreen, guards protected routes, and routes login to LiveWard',
       (WidgetTester tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;

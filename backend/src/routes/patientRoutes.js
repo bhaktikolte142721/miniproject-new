@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
+import { assertWardAccess, requireWardScope } from '../middleware/wardAccess.js';
 import {
   parseDateRange,
   parsePagination,
@@ -16,10 +17,21 @@ import {
 } from '../services/patientService.js';
 import { listVitals } from '../services/vitalsService.js';
 
+function assertScopedPatientWrite(req) {
+  if (req.wardScope === null) return;
+  if ((req.body.ward && req.body.ward.trim() !== req.wardScope) ||
+      Object.hasOwn(req.body, 'assignedDeviceId')) {
+    throw new AppError('Only administrators may change wards or device assignments', {
+      statusCode: 403,
+      code: 'PATIENT_ASSIGNMENT_FORBIDDEN',
+    });
+  }
+}
+
 export function createPatientRouter() {
   const router = Router();
 
-  router.use(requireAuth, requireRole('nurse', 'admin'));
+  router.use(requireAuth, requireRole('nurse', 'admin'), requireWardScope);
 
   router.get('/', (req, res) => {
     const { limit, offset } = parsePagination(req.query);
@@ -31,7 +43,7 @@ export function createPatientRouter() {
       });
     }
 
-    const ward = req.query.ward ? String(req.query.ward).trim() : null;
+    const ward = req.wardScope ?? (req.query.ward ? String(req.query.ward).trim() : null);
     const search = req.query.search ? String(req.query.search).trim() : null;
 
     const patients = listPatients({ status, ward, search, limit, offset });
@@ -41,6 +53,7 @@ export function createPatientRouter() {
   router.get('/:id', (req, res) => {
     const patientId = parsePositiveInt(req.params.id, 'id');
     const patient = getPatientById(patientId);
+    assertWardAccess(req.wardScope, patient.ward);
     res.status(200).json({ ok: true, patient });
   });
 
@@ -55,7 +68,11 @@ export function createPatientRouter() {
       notes: { required: false, nullable: true, type: 'string', max: 1000 },
     }),
     (req, res) => {
-      const patient = createPatient(req.body, {
+      assertScopedPatientWrite(req);
+      const patient = createPatient({
+        ...req.body,
+        ...(req.wardScope ? { ward: req.wardScope } : {}),
+      }, {
         userId: req.user.id,
         ipAddress: req.ip,
       });
@@ -74,6 +91,10 @@ export function createPatientRouter() {
     }),
     (req, res) => {
       const patientId = parsePositiveInt(req.params.id, 'id');
+      if (req.wardScope !== null) {
+        assertWardAccess(req.wardScope, getPatientById(patientId).ward);
+      }
+      assertScopedPatientWrite(req);
       const patient = updatePatient(patientId, req.body, {
         userId: req.user.id,
         ipAddress: req.ip,
@@ -89,6 +110,9 @@ export function createPatientRouter() {
     }),
     (req, res) => {
       const patientId = parsePositiveInt(req.params.id, 'id');
+      if (req.wardScope !== null) {
+        assertWardAccess(req.wardScope, getPatientById(patientId).ward);
+      }
       const patient = updatePatientStatus(patientId, req.body.status, {
         userId: req.user.id,
         ipAddress: req.ip,
@@ -112,6 +136,7 @@ export function createPatientRouter() {
 
     const vitals = listVitals({
       patientId,
+      ward: req.wardScope,
       clinicalStatus,
       from,
       to,

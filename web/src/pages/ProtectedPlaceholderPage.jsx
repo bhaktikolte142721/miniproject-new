@@ -9,7 +9,10 @@ export function ProtectedPlaceholderPage() {
 
   async function handleLogout() {
     setIsLoggingOut(true);
-    await logout();
+    if (!(await logout())) {
+      setIsLoggingOut(false);
+      return;
+    }
     navigate('/login', { replace: true });
   }
 

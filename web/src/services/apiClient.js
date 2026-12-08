@@ -1,6 +1,3 @@
-import { env } from '../config/env.js';
-import { getStoredToken } from './tokenStorage.js';
-
 export class ApiError extends Error {
   constructor(message, { status = 0, code = 'UNKNOWN_ERROR', isNetworkError = false } = {}) {
     super(message);
@@ -19,16 +16,11 @@ export function registerUnauthorizedHandler(handler) {
 
 export async function apiRequest(
   path,
-  { method = 'GET', body = undefined, token = undefined, skipUnauthorizedHandler = false } = {}
+  { method = 'GET', body = undefined, skipUnauthorizedHandler = false } = {}
 ) {
   const headers = {
     Accept: 'application/json',
   };
-
-  const authToken = token !== undefined ? token : getStoredToken();
-  if (authToken) {
-    headers.Authorization = `Bearer ${authToken}`;
-  }
 
   let serializedBody;
   if (body !== undefined) {
@@ -38,7 +30,7 @@ export async function apiRequest(
 
   let response;
   try {
-    response = await fetch(`${env.apiBaseUrl}${path}`, {
+    response = await fetch(path, {
       method,
       headers,
       body: serializedBody,

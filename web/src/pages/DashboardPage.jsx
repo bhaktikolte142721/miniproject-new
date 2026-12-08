@@ -8,7 +8,7 @@ import { PatientMonitoringRow } from '../components/dashboard/PatientMonitoringR
 import { WardSummaryCards } from '../components/dashboard/WardSummaryCards.jsx';
 import { useAlarms } from '../hooks/useAlarms.jsx';
 import { useAuth } from '../hooks/useAuth.jsx';
-import { checkBackendHealth } from '../services/authService.js';
+import { checkBackendHealth, fetchClinicalThresholds } from '../services/authService.js';
 import { connectWardRealtime } from '../services/realtimeClient.js';
 import {
   fetchActiveAlerts,
@@ -70,14 +70,17 @@ export function DashboardPage() {
     setLoadError('');
 
     try {
-      const [healthRes, patientsRes, alertsRes, vitalsRes] = await Promise.all([
+      const [healthRes, thresholdsRes, patientsRes, alertsRes, vitalsRes] = await Promise.all([
         checkBackendHealth().catch(() => null),
+        fetchClinicalThresholds().catch(() => null),
         fetchActivePatients(100),
         fetchActiveAlerts(50),
         fetchRecentVitals(200),
       ]);
 
-      const backendStaleSec = healthRes?.clinicalThresholds?.telemetry?.staleAfterSeconds;
+      const backendStaleSec =
+        thresholdsRes?.clinicalThresholds?.telemetry?.staleAfterSeconds ??
+        healthRes?.clinicalThresholds?.telemetry?.staleAfterSeconds;
       if (typeof backendStaleSec === 'number' && backendStaleSec > 0) {
         setStaleAfterSeconds(backendStaleSec);
       }
@@ -284,7 +287,7 @@ export function DashboardPage() {
   }
 
   async function handleLogout() {
-    await logout();
+    if (!(await logout())) return;
     navigate('/login', { replace: true });
   }
 

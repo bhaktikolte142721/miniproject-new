@@ -25,6 +25,21 @@ const DEVICE_SAFE_SELECT = `
   LEFT JOIN patients p ON p.assigned_device_id = d.id AND p.status = 'active'
 `;
 
+function createIngestKeyHash(db, ingestKey, deviceId = 0) {
+  if (!ingestKey) return null;
+  const hash = hashIngestToken(ingestKey.trim());
+  const duplicate = db.prepare(
+    "SELECT id FROM devices WHERE device_type = 'esp32_gateway' AND ingest_key_hash = ? AND id != ?"
+  ).get(hash, deviceId);
+  if (duplicate) {
+    throw new AppError('Each gateway needs its own ingest key', {
+      statusCode: 409,
+      code: 'INGEST_KEY_ALREADY_ASSIGNED',
+    });
+  }
+  return hash;
+}
+
 function mapDeviceRow(row) {
   if (!row) return null;
   return {
@@ -50,10 +65,14 @@ function mapDeviceRow(row) {
   };
 }
 
-export function listDevices({ deviceType = null, status = null, limit = 50, offset = 0 } = {}) {
+export function listDevices({ deviceType = null, status = null, ward = null, limit = 50, offset = 0 } = {}) {
   const db = getDatabase();
   const conditions = [];
   const params = [];
+  if (ward !== null) {
+    conditions.push('p.ward = ?');
+    params.push(ward);
+  }
 
   if (deviceType) {
     conditions.push('d.device_type = ?');
@@ -77,11 +96,11 @@ export function listDevices({ deviceType = null, status = null, limit = 50, offs
   return rows.map(mapDeviceRow);
 }
 
-export function getDeviceById(deviceId) {
+export function getDeviceById(deviceId, { ward = null } = {}) {
   const db = getDatabase();
   const row = db
-    .prepare(`${DEVICE_SAFE_SELECT} WHERE d.id = ?`)
-    .get(deviceId);
+    .prepare(`${DEVICE_SAFE_SELECT} WHERE d.id = ? AND (? IS NULL OR p.ward = ?)`)
+    .get(deviceId, ward, ward);
 
   if (!row) {
     throw new AppError('Device not found', {
@@ -124,7 +143,7 @@ export function registerDevice(
     }
   }
 
-  const ingestKeyHash = ingestKey ? hashIngestToken(ingestKey.trim()) : null;
+  const ingestKeyHash = createIngestKeyHash(db, ingestKey);
 
   const info = db
     .prepare(
@@ -202,7 +221,7 @@ export function updateDevice(deviceId, updates, actor = null, realtime = null) {
       : existing.firmware_version;
 
   if (updates.ingestKey !== undefined) {
-    const newHash = updates.ingestKey ? hashIngestToken(updates.ingestKey.trim()) : null;
+    const newHash = createIngestKeyHash(db, updates.ingestKey, deviceId);
     db.prepare(
       `UPDATE devices
        SET device_name = ?,

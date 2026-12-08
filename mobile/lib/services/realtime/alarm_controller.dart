@@ -33,11 +33,15 @@ class AlarmController extends ChangeNotifier {
   final Duration feedbackCooldown;
 
   StreamSubscription<RealtimeEvent>? _eventsSub;
+  Timer? _fallbackSyncTimer;
   bool _listeningStatus = false;
   bool _disposed = false;
   bool _sessionActive = false;
   bool _hasSyncedInitialAlerts = false;
+  bool _hasEverConnectedStream = false;
   bool _syncInFlight = false;
+  bool _syncRequestedAfterCurrent = false;
+  int _sessionGeneration = 0;
   bool _soundEnabled;
   bool _warningMinimized = false;
   int? _acknowledgingAlertId;
@@ -45,6 +49,8 @@ class AlarmController extends ChangeNotifier {
   String? _actionError;
   DateTime? _lastFeedbackAt;
   bool _lastFeedbackWasCritical = false;
+  RealtimeConnectionStatus _previousConnectionStatus =
+      RealtimeConnectionStatus.disconnected;
 
   List<ApiAlert> _alerts = const [];
   final Map<int, ApiVitalReading> _latestVitalsByPatientId = {};
@@ -52,6 +58,7 @@ class AlarmController extends ChangeNotifier {
 
   bool get isSessionActive => _sessionActive;
   bool get hasSyncedInitialAlerts => _hasSyncedInitialAlerts;
+  bool get hasEverConnectedStream => _hasEverConnectedStream;
   bool get soundEnabled => _soundEnabled;
   bool get warningMinimized => _warningMinimized;
   int? get acknowledgingAlertId => _acknowledgingAlertId;
@@ -119,6 +126,9 @@ class AlarmController extends ChangeNotifier {
   /// the shared `/ws` connection.
   Future<void> startSession() async {
     if (_disposed) return;
+    if (!_sessionActive) {
+      _sessionGeneration += 1;
+    }
     _sessionActive = true;
     _bindRealtime();
     notifyListeners();
@@ -127,6 +137,7 @@ class AlarmController extends ChangeNotifier {
       realtimeClient.connect(),
       syncInitialAlerts(),
     ]);
+    _updateFallbackSyncTimer();
   }
 
   /// Ensures the shared `/ws` connection is open when returning to foreground.
@@ -138,15 +149,42 @@ class AlarmController extends ChangeNotifier {
 
   /// Fetches current alert snapshot from `GET /api/alerts` cleanly.
   Future<void> syncInitialAlerts() async {
-    if (_disposed || !_sessionActive || _syncInFlight) return;
+    if (_disposed || !_sessionActive) return;
+    if (_syncInFlight) {
+      _syncRequestedAfterCurrent = true;
+      return;
+    }
     _syncInFlight = true;
+    final syncGeneration = _sessionGeneration;
     try {
-      final page = await alertsApiService.listAlerts(limit: 200);
-      if (_disposed || !_sessionActive) return;
+      final results = await Future.wait<AlertsPage?>([
+        alertsApiService.listAlerts(limit: 200),
+        alertsApiService
+            .listAlerts(status: 'active', limit: 200)
+            .then<AlertsPage?>((p) => p)
+            .catchError((_) => null),
+      ]);
+      if (_disposed ||
+          !_sessionActive ||
+          syncGeneration != _sessionGeneration) {
+        return;
+      }
+
+      final recentPage = results[0]!;
+      final activePage = results[1];
 
       final mergedById = <int, ApiAlert>{
-        for (final fetched in page.alerts) fetched.id: fetched,
+        for (final fetched in recentPage.alerts) fetched.id: fetched,
       };
+      if (activePage != null) {
+        for (final active in activePage.alerts) {
+          final existingFetched = mergedById[active.id];
+          if (existingFetched == null ||
+              _isFresherAlert(active, existingFetched)) {
+            mergedById[active.id] = active;
+          }
+        }
+      }
       // Preserve any fresher real-time updates received while REST sync was in flight.
       for (final existing in _alerts) {
         final fetched = mergedById[existing.id];
@@ -165,6 +203,12 @@ class AlarmController extends ChangeNotifier {
       // Keep running so WebSocket events still surface even if initial sync failed.
     } finally {
       _syncInFlight = false;
+      final shouldSyncAgain =
+          _syncRequestedAfterCurrent && !_disposed && _sessionActive;
+      _syncRequestedAfterCurrent = false;
+      if (shouldSyncAgain) {
+        unawaited(syncInitialAlerts());
+      }
     }
   }
 
@@ -172,7 +216,11 @@ class AlarmController extends ChangeNotifier {
   Future<void> stopSession() async {
     if (_disposed) return;
     _sessionActive = false;
+    _sessionGeneration += 1;
+    _fallbackSyncTimer?.cancel();
+    _fallbackSyncTimer = null;
     _hasSyncedInitialAlerts = false;
+    _hasEverConnectedStream = false;
     _acknowledgingAlertId = null;
     _resolvingAlertId = null;
     _actionError = null;
@@ -356,15 +404,58 @@ class AlarmController extends ChangeNotifier {
   void _bindRealtime() {
     _eventsSub ??= realtimeClient.events.listen(handleRealtimeEvent);
     if (!_listeningStatus) {
+      _previousConnectionStatus = realtimeClient.status.value;
+      if (_previousConnectionStatus == RealtimeConnectionStatus.connected) {
+        _hasEverConnectedStream = true;
+      }
       realtimeClient.status.addListener(_onStatusChanged);
       _listeningStatus = true;
     }
   }
 
   void _onStatusChanged() {
-    if (!_disposed) {
-      notifyListeners();
+    if (_disposed) return;
+    final nextStatus = realtimeClient.status.value;
+    final previousStatus = _previousConnectionStatus;
+    _previousConnectionStatus = nextStatus;
+
+    if (nextStatus == RealtimeConnectionStatus.connected) {
+      _hasEverConnectedStream = true;
     }
+
+    if (_sessionActive &&
+        nextStatus == RealtimeConnectionStatus.connected &&
+        (previousStatus == RealtimeConnectionStatus.reconnecting ||
+            previousStatus == RealtimeConnectionStatus.disconnected)) {
+      unawaited(syncInitialAlerts());
+    }
+
+    _updateFallbackSyncTimer();
+    notifyListeners();
+  }
+
+  void _updateFallbackSyncTimer() {
+    if (_disposed || !_sessionActive) {
+      _fallbackSyncTimer?.cancel();
+      _fallbackSyncTimer = null;
+      return;
+    }
+    if (realtimeClient.status.value == RealtimeConnectionStatus.connected) {
+      _fallbackSyncTimer?.cancel();
+      _fallbackSyncTimer = null;
+      return;
+    }
+    _fallbackSyncTimer ??= Timer.periodic(
+      const Duration(seconds: 8),
+      (_) {
+        if (_disposed || !_sessionActive) {
+          _fallbackSyncTimer?.cancel();
+          _fallbackSyncTimer = null;
+          return;
+        }
+        unawaited(syncInitialAlerts());
+      },
+    );
   }
 
   ApiAlert? _findAlertById(int id) {
@@ -448,6 +539,8 @@ class AlarmController extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _fallbackSyncTimer?.cancel();
+    _fallbackSyncTimer = null;
     _eventsSub?.cancel();
     _eventsSub = null;
     if (_listeningStatus) {

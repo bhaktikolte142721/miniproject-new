@@ -83,7 +83,27 @@ class MethodChannelAlarmAudioTransport implements AlarmAudioTransport {
 
 typedef AlarmHapticTrigger = Future<void> Function(AlarmAudioMode mode);
 
+const MethodChannel _defaultAlarmAudioChannel = MethodChannel(
+  'com.sentinelward.sentinel_ward_mobile/alarm_audio',
+);
+
 Future<void> _defaultHapticTrigger(AlarmAudioMode mode) async {
+  if (mode == AlarmAudioMode.none) return;
+  try {
+    await _defaultAlarmAudioChannel.invokeMethod<void>(
+      'vibrate',
+      <String, dynamic>{
+        'critical': mode == AlarmAudioMode.critical,
+      },
+    );
+    return;
+  } on MissingPluginException {
+    // Fallback to Flutter HapticFeedback when native channel is unavailable.
+  } on PlatformException {
+    // Fallback to Flutter HapticFeedback if native vibration fails.
+  } catch (_) {
+    // Fallback cleanly.
+  }
   try {
     switch (mode) {
       case AlarmAudioMode.critical:
@@ -211,12 +231,20 @@ class AlarmAudioService {
     final String assetPath =
         mode == AlarmAudioMode.critical ? criticalAssetPath : warningAssetPath;
     final double volume = mode == AlarmAudioMode.critical ? 1.0 : 0.78;
+    unawaited(_triggerHapticSafely(mode));
+    if (_disposed || _currentMode != mode) return;
     try {
-      await _hapticTrigger(mode);
-      if (_disposed || _currentMode != mode) return;
       await _transport.play(assetPath: assetPath, volume: volume);
     } catch (err) {
-      debugPrint('AlarmAudioService pulse error: $err');
+      debugPrint('AlarmAudioService audio pulse error: $err');
+    }
+  }
+
+  Future<void> _triggerHapticSafely(AlarmAudioMode mode) async {
+    try {
+      await _hapticTrigger(mode);
+    } catch (err) {
+      debugPrint('AlarmAudioService haptic pulse error: $err');
     }
   }
 }

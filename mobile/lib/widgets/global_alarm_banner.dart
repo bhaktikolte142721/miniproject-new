@@ -5,6 +5,7 @@ import '../core/constants/app_spacing.dart';
 import '../core/constants/app_typography.dart';
 import '../models/alert_data.dart';
 import '../models/api/api_models.dart';
+import '../models/realtime/realtime_event.dart';
 import '../services/realtime/alarm_controller.dart';
 
 /// Persistent clinical alarm overlay banner rendered across authenticated
@@ -44,9 +45,66 @@ class _GlobalAlarmBannerState extends State<GlobalAlarmBanner> {
           return const SizedBox.shrink();
         }
 
+        final bool isReconnecting =
+            controller.connectionStatus == RealtimeConnectionStatus.reconnecting;
+        final bool isDisconnectedAfterSync =
+            controller.hasSyncedInitialAlerts &&
+                controller.connectionStatus ==
+                    RealtimeConnectionStatus.disconnected;
+        final bool isStreamLost = isReconnecting || isDisconnectedAfterSync;
+
+        final Widget? connectionLostStrip = isStreamLost
+            ? Material(
+                color: AppColors.statusCriticalSurface,
+                child: Container(
+                  key: const Key('global_realtime_lost_banner'),
+                  decoration: const BoxDecoration(
+                    border: Border(
+                      bottom: BorderSide(
+                        color: AppColors.statusCriticalBorder,
+                        width: 1.5,
+                      ),
+                    ),
+                  ),
+                  child: SafeArea(
+                    bottom: false,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.md,
+                        vertical: AppSpacing.xs,
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.wifi_off_rounded,
+                            size: 16,
+                            color: AppColors.statusCritical,
+                          ),
+                          const SizedBox(width: AppSpacing.xs),
+                          Expanded(
+                            child: Text(
+                              isReconnecting
+                                  ? 'Live stream lost — reconnecting. Alarms may be delayed.'
+                                  : 'Live stream disconnected. Pull to refresh or check network.',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTypography.caption.copyWith(
+                                color: AppColors.statusCritical,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              )
+            : null;
+
         final activeAlarms = controller.activeAlarms;
         if (activeAlarms.isEmpty) {
-          return const SizedBox.shrink();
+          return connectionLostStrip ?? const SizedBox.shrink();
         }
 
         final safeIndex = _selectedIndex.clamp(0, activeAlarms.length - 1);
@@ -56,7 +114,7 @@ class _GlobalAlarmBannerState extends State<GlobalAlarmBanner> {
             primaryAlarm.severity.trim().toLowerCase() == 'critical';
 
         if (!hasCritical && controller.warningMinimized) {
-          return Material(
+          final pill = Material(
             color: AppColors.statusWarningSurface,
             child: Container(
               key: const Key('global_alarm_minimized_pill'),
@@ -109,6 +167,12 @@ class _GlobalAlarmBannerState extends State<GlobalAlarmBanner> {
               ),
             ),
           );
+          if (connectionLostStrip == null) return pill;
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [connectionLostStrip, pill],
+          );
         }
 
         final now = widget.nowProvider?.call() ?? DateTime.now();
@@ -128,7 +192,7 @@ class _GlobalAlarmBannerState extends State<GlobalAlarmBanner> {
             controller.latestVitalsByPatientId[primaryAlarm.patientId];
         final String detailLine = _buildDetailLine(primaryAlarm, latestVital);
 
-        return Material(
+        final alarmBanner = Material(
           color: bgColor,
           child: Container(
             key: const Key('global_alarm_banner'),
@@ -365,6 +429,12 @@ class _GlobalAlarmBannerState extends State<GlobalAlarmBanner> {
               ),
             ),
           ),
+        );
+        if (connectionLostStrip == null) return alarmBanner;
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [connectionLostStrip, alarmBanner],
         );
       },
     );

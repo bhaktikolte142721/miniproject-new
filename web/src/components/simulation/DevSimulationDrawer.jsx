@@ -1,5 +1,4 @@
 import { useLocation } from 'react-router-dom';
-import { env } from '../../config/env.js';
 import { useAuth } from '../../hooks/useAuth.jsx';
 import { useDevSimulation } from '../../hooks/useDevSimulation.jsx';
 
@@ -80,7 +79,7 @@ export function DevSimulationDrawer() {
       </div>
 
       <p className="devsim-drawer__subtitle">
-        Sends real simulated telemetry to <code>{env.apiBaseUrl}/api/dev/simulation/*</code> &rarr; <code>ingestTelemetry</code> &rarr; clinical thresholds &rarr; WebSocket &rarr; global alarm system.
+        Sends real simulated telemetry to <code>/api/dev/simulation/*</code> &rarr; <code>ingestTelemetry</code> &rarr; clinical thresholds &rarr; WebSocket &rarr; global alarm system.
       </p>
 
       {error && (

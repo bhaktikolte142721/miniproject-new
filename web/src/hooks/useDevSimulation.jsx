@@ -6,7 +6,6 @@ import {
   useRef,
   useState,
 } from 'react';
-import { env } from '../config/env.js';
 import {
   cleanupDevSimulationData,
   fetchDevSimulationStatus,
@@ -72,10 +71,10 @@ export function DevSimulationProvider({ children }) {
     } catch (err) {
       if (err?.status === 404 || err?.status === 403) {
         setError(
-          `Simulation API unavailable at ${env.apiBaseUrl} (${err.message}). Restart Vite dev server so it uses local backend http://127.0.0.1:3000 with NODE_ENV=development.`
+          `Simulation API unavailable through the Vite proxy (${err.message}). Restart Vite dev server so it uses local backend http://127.0.0.1:3000 with NODE_ENV=development.`
         );
       } else {
-        setError(err?.message || `Unable to reach simulation API at ${env.apiBaseUrl}.`);
+        setError(err?.message || `Unable to reach simulation API through the Vite proxy.`);
       }
     }
 

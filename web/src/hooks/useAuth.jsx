@@ -5,11 +5,7 @@ import {
   loginWithCredentials,
   logoutSession,
 } from '../services/authService.js';
-import {
-  clearStoredToken,
-  getStoredToken,
-  setStoredToken,
-} from '../services/tokenStorage.js';
+import { clearLegacyToken } from '../services/tokenStorage.js';
 import { formatAuthErrorMessage } from '../utils/errorMessages.js';
 
 const AuthContext = createContext(null);
@@ -20,7 +16,6 @@ export function AuthProvider({ children }) {
   const [sessionNotice, setSessionNotice] = useState('');
 
   const clearLocalSession = useCallback((notice = '') => {
-    clearStoredToken();
     setUser(null);
     if (notice) {
       setSessionNotice(notice);
@@ -39,21 +34,16 @@ export function AuthProvider({ children }) {
     let active = true;
 
     async function restoreSession() {
-      const token = getStoredToken();
-      if (!token) {
-        if (active) setIsInitializing(false);
-        return;
-      }
-
+      clearLegacyToken();
       try {
-        const data = await fetchCurrentUser(token);
+        const data = await fetchCurrentUser();
         if (active) {
           setUser(data.user);
           setSessionNotice('');
         }
       } catch (err) {
         if (active) {
-          clearLocalSession(formatAuthErrorMessage(err));
+          clearLocalSession(err.status === 401 ? '' : formatAuthErrorMessage(err));
         }
       } finally {
         if (active) {
@@ -70,31 +60,22 @@ export function AuthProvider({ children }) {
 
   const login = useCallback(async ({ username, password, rememberMe }) => {
     setSessionNotice('');
-    const loginResult = await loginWithCredentials({ username, password });
-    setStoredToken(loginResult.token, rememberMe);
-
-    try {
-      const meResult = await fetchCurrentUser(loginResult.token);
-      setUser(meResult.user);
-      return meResult.user;
-    } catch (err) {
-      clearStoredToken();
-      setUser(null);
-      throw err;
-    }
+    const { user: authenticatedUser } = await loginWithCredentials({ username, password, rememberMe });
+    setUser(authenticatedUser);
+    return authenticatedUser;
   }, []);
 
   const logout = useCallback(async () => {
-    const token = getStoredToken();
     try {
-      if (token) {
-        await logoutSession(token);
+      await logoutSession();
+    } catch (err) {
+      if (err.status !== 401 && err.code !== 'USER_INACTIVE') {
+        window.alert('Sign-out could not be confirmed. Check your connection and try again.');
+        return false;
       }
-    } catch {
-      // Clear local session even if backend token already expired or server is unreachable
-    } finally {
-      clearLocalSession('');
     }
+    clearLocalSession('');
+    return true;
   }, [clearLocalSession]);
 
   const clearSessionNotice = useCallback(() => {

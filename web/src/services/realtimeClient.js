@@ -1,12 +1,7 @@
-import { env } from '../config/env.js';
-import { getStoredToken } from './tokenStorage.js';
-
-const WS_AUTH_PROTOCOL = 'sentinel-auth';
-const WS_BEARER_PROTOCOL_PREFIX = 'sentinel-bearer.';
-
 export function buildWebSocketUrl() {
-  const wsBase = env.apiBaseUrl.replace(/^http(s?):\/\//i, 'ws$1://');
-  return `${wsBase}/ws`;
+  const url = new URL('/ws', window.location.href);
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  return url.href;
 }
 
 let socket = null;
@@ -25,7 +20,7 @@ function notifyStatus(nextStatus) {
 }
 
 function scheduleReconnect() {
-  if (subscribers.size === 0 || reconnectTimer || !getStoredToken()) return;
+  if (subscribers.size === 0 || reconnectTimer) return;
   const delayMs = Math.min(10000, 1000 * Math.pow(2, attempt));
   attempt += 1;
   reconnectTimer = window.setTimeout(() => {
@@ -36,19 +31,11 @@ function scheduleReconnect() {
 
 function ensureSocketConnected() {
   if (subscribers.size === 0 || socket) return;
-  const token = getStoredToken();
-  if (!token) {
-    notifyStatus('disconnected');
-    return;
-  }
   notifyStatus(attempt === 0 ? 'connecting' : 'reconnecting');
 
   let ws;
   try {
-    ws = new WebSocket(buildWebSocketUrl(), [
-      WS_AUTH_PROTOCOL,
-      `${WS_BEARER_PROTOCOL_PREFIX}${token}`,
-    ]);
+    ws = new WebSocket(buildWebSocketUrl());
   } catch {
     notifyStatus('disconnected');
     scheduleReconnect();

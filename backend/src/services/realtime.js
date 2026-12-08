@@ -1,4 +1,7 @@
 import { WebSocketServer } from 'ws';
+import { getBrowserSession, isTrustedBrowserOrigin } from '../config/browserSession.js';
+import { env } from '../config/env.js';
+import { getDatabase } from '../db/connection.js';
 import { verifyAccessToken } from './authService.js';
 
 export const REALTIME_EVENTS = Object.freeze({
@@ -11,32 +14,12 @@ export const REALTIME_EVENTS = Object.freeze({
 });
 
 const WS_ALLOWED_ROLES = new Set(['nurse', 'admin']);
-const WS_AUTH_PROTOCOL = 'sentinel-auth';
-const WS_BEARER_PROTOCOL_PREFIX = 'sentinel-bearer.';
+const WS_HEARTBEAT_INTERVAL_MS = 25_000;
+const WS_MAX_PAYLOAD_BYTES = 4096;
 
-function extractWebSocketToken(req) {
+function getNativeToken(req) {
   const authHeader = req.headers.authorization;
-  if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
-    const token = authHeader.slice('Bearer '.length).trim();
-    if (token) return token;
-  }
-
-  const rawProtocols = req.headers['sec-websocket-protocol'];
-  if (typeof rawProtocols === 'string' && rawProtocols.trim() !== '') {
-    const offered = rawProtocols
-      .split(',')
-      .map((entry) => entry.trim())
-      .filter(Boolean);
-    if (offered.includes(WS_AUTH_PROTOCOL)) {
-      const bearerEntry = offered.find((entry) => entry.startsWith(WS_BEARER_PROTOCOL_PREFIX));
-      if (bearerEntry) {
-        const token = bearerEntry.slice(WS_BEARER_PROTOCOL_PREFIX.length).trim();
-        if (token) return token;
-      }
-    }
-  }
-
-  return null;
+  return authHeader?.startsWith('Bearer ') ? authHeader.slice('Bearer '.length).trim() : null;
 }
 
 function rejectUpgrade(socket, statusCode, reasonText) {
@@ -57,12 +40,11 @@ function rejectUpgrade(socket, statusCode, reasonText) {
  * Real-time WebSocket hub for live vitals and alert broadcasts.
  * Authenticates JWT credentials on HTTP upgrade at /ws before accepting sockets.
  */
-export function createRealtimeServer(httpServer) {
+export function createRealtimeServer(httpServer, options = {}) {
+  const heartbeatIntervalMs = options.heartbeatIntervalMs ?? WS_HEARTBEAT_INTERVAL_MS;
   const wss = new WebSocketServer({
     noServer: true,
-    handleProtocols(protocols) {
-      return protocols.has(WS_AUTH_PROTOCOL) ? WS_AUTH_PROTOCOL : false;
-    },
+    maxPayload: WS_MAX_PAYLOAD_BYTES,
   });
 
   function handleUpgrade(req, socket, head) {
@@ -79,7 +61,13 @@ export function createRealtimeServer(httpServer) {
       return;
     }
 
-    const token = extractWebSocketToken(req);
+    const isBrowser = req.headers.origin !== undefined;
+    if (isBrowser && !isTrustedBrowserOrigin(req)) {
+      rejectUpgrade(socket, 403, 'Forbidden');
+      return;
+    }
+
+    const token = isBrowser ? getBrowserSession(req) : getNativeToken(req);
     if (!token) {
       rejectUpgrade(socket, 401, 'Unauthorized');
       return;
@@ -102,9 +90,20 @@ export function createRealtimeServer(httpServer) {
       return;
     }
 
+    const wardScope = env.enforceWardScope && verified.user.role === 'nurse'
+      ? verified.user.ward
+      : null;
+    if (env.enforceWardScope && verified.user.role === 'nurse' && !wardScope) {
+      rejectUpgrade(socket, 403, 'Forbidden');
+      return;
+    }
+
     wss.handleUpgrade(req, socket, head, (ws) => {
+      ws.wardScope = wardScope;
       ws.user = verified.user;
       ws.tokenMeta = verified.tokenMeta;
+      ws.tokenExpMs = Date.parse(verified.tokenMeta?.exp || '');
+      ws.isAlive = true;
       wss.emit('connection', ws, req);
     });
   }
@@ -112,6 +111,14 @@ export function createRealtimeServer(httpServer) {
   httpServer.on('upgrade', handleUpgrade);
 
   wss.on('connection', (socket) => {
+    socket.on('pong', () => {
+      socket.isAlive = true;
+    });
+
+    socket.on('error', () => {
+      socket.terminate();
+    });
+
     socket.send(
       JSON.stringify({
         type: REALTIME_EVENTS.CONNECTION_ACK,
@@ -120,6 +127,88 @@ export function createRealtimeServer(httpServer) {
     );
   });
 
+  function isSocketSessionValid(client, nowMs = Date.now()) {
+    if (Number.isFinite(client.tokenExpMs) && nowMs >= client.tokenExpMs) {
+      return { valid: false, code: 4001, reason: 'Session expired' };
+    }
+
+    const jti = client.tokenMeta?.jti;
+    const userId = client.user?.id;
+    if (!jti || !userId) {
+      return { valid: false, code: 4001, reason: 'Invalid session' };
+    }
+
+    const db = getDatabase();
+    const revoked = db.prepare('SELECT id FROM revoked_tokens WHERE jti = ?').get(jti);
+    if (revoked) {
+      return { valid: false, code: 4001, reason: 'Session revoked' };
+    }
+
+    const userRow = db
+      .prepare('SELECT role, is_active, ward FROM users WHERE id = ?')
+      .get(userId);
+    if (!userRow || userRow.is_active !== 1 || !WS_ALLOWED_ROLES.has(userRow.role)) {
+      return { valid: false, code: 4003, reason: 'User access revoked' };
+    }
+
+    if (env.enforceWardScope && userRow.role === 'nurse' && userRow.ward !== client.wardScope) {
+      return { valid: false, code: 4003, reason: 'Ward assignment changed' };
+    }
+    return { valid: true };
+  }
+
+  function sweepSessionsAndHeartbeats() {
+    const nowMs = Date.now();
+    for (const client of wss.clients) {
+      if (client.readyState !== 1) continue;
+
+      if (client.isAlive === false) {
+        client.terminate();
+        continue;
+      }
+
+      const check = isSocketSessionValid(client, nowMs);
+      if (!check.valid) {
+        client.close(check.code, check.reason);
+        continue;
+      }
+
+      client.isAlive = false;
+      try {
+        client.ping();
+      } catch {
+        client.terminate();
+      }
+    }
+  }
+
+  const heartbeatTimer = setInterval(sweepSessionsAndHeartbeats, heartbeatIntervalMs);
+  heartbeatTimer.unref();
+
+  function disconnectSessionByJti(jti, reason = 'Session revoked') {
+    if (!jti) return 0;
+    let closedCount = 0;
+    for (const client of wss.clients) {
+      if (client.tokenMeta?.jti === jti && client.readyState <= 1) {
+        client.close(4001, reason);
+        closedCount += 1;
+      }
+    }
+    return closedCount;
+  }
+
+  function disconnectUserSessions(userId, reason = 'User access revoked') {
+    if (!userId) return 0;
+    let closedCount = 0;
+    for (const client of wss.clients) {
+      if (client.user?.id === userId && client.readyState <= 1) {
+        client.close(4003, reason);
+        closedCount += 1;
+      }
+    }
+    return closedCount;
+  }
+
   function broadcast(eventType, payload) {
     const message = JSON.stringify({
       type: eventType,
@@ -127,9 +216,19 @@ export function createRealtimeServer(httpServer) {
       timestamp: new Date().toISOString(),
     });
 
+    let eventWard = payload.vital?.ward ?? payload.alert?.ward;
+    if (env.enforceWardScope && payload.device) {
+      eventWard = getDatabase().prepare(
+        "SELECT ward FROM patients WHERE assigned_device_id = ? AND status = 'active'"
+      ).get(payload.device.id)?.ward;
+    }
     for (const client of wss.clients) {
-      if (client.readyState === 1) {
-        client.send(message);
+      if (client.readyState === 1 && (client.wardScope === null || client.wardScope === eventWard)) {
+        try {
+          client.send(message);
+        } catch {
+          client.terminate();
+        }
       }
     }
   }
@@ -139,6 +238,7 @@ export function createRealtimeServer(httpServer) {
   }
 
   function close() {
+    clearInterval(heartbeatTimer);
     httpServer.off('upgrade', handleUpgrade);
     return new Promise((resolve) => {
       for (const client of wss.clients) {
@@ -148,5 +248,12 @@ export function createRealtimeServer(httpServer) {
     });
   }
 
-  return { broadcast, getClientCount, close };
+  return {
+    broadcast,
+    getClientCount,
+    disconnectSessionByJti,
+    disconnectUserSessions,
+    sweepSessionsAndHeartbeats,
+    close,
+  };
 }

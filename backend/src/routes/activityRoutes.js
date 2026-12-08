@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
+import { requireWardScope } from '../middleware/wardAccess.js';
 import {
   parseDateRange,
   parseOptionalPositiveInt,
@@ -11,7 +12,7 @@ import { listActivity } from '../services/activityService.js';
 export function createActivityRouter() {
   const router = Router();
 
-  router.use(requireAuth, requireRole('nurse', 'admin'));
+  router.use(requireAuth, requireRole('nurse', 'admin'), requireWardScope);
 
   router.get('/', (req, res) => {
     const userId = parseOptionalPositiveInt(req.query.userId, 'userId');
@@ -31,6 +32,7 @@ export function createActivityRouter() {
     }
 
     const activity = listActivity({
+      ward: req.wardScope,
       userId,
       patientId,
       alertId,

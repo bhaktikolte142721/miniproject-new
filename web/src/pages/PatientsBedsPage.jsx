@@ -6,7 +6,7 @@ import { PatientBedDetailsTable } from '../components/patients/PatientBedDetails
 import { PatientsSummaryCards } from '../components/patients/PatientsSummaryCards.jsx';
 import { WardBedOverviewGrid } from '../components/patients/WardBedOverviewGrid.jsx';
 import { useAuth } from '../hooks/useAuth.jsx';
-import { checkBackendHealth } from '../services/authService.js';
+import { fetchClinicalThresholds } from '../services/authService.js';
 import { connectWardRealtime } from '../services/realtimeClient.js';
 import {
   fetchActiveAlerts,
@@ -41,14 +41,14 @@ export function PatientsBedsPage() {
     setIsLoading(true);
     setLoadError('');
     try {
-      const [healthRes, patientsRes, alertsRes, devicesRes] = await Promise.all([
-        checkBackendHealth().catch(() => null),
+      const [thresholdsRes, patientsRes, alertsRes, devicesRes] = await Promise.all([
+        fetchClinicalThresholds().catch(() => null),
         fetchActivePatients(200),
         fetchActiveAlerts(50),
         fetchDevices(200).catch(() => ({ devices: [] })),
       ]);
 
-      const backendStale = healthRes?.clinicalThresholds?.telemetry?.staleAfterSeconds;
+      const backendStale = thresholdsRes?.clinicalThresholds?.telemetry?.staleAfterSeconds;
       if (typeof backendStale === 'number' && backendStale > 0) {
         setStaleAfterSeconds(backendStale);
       }
@@ -292,7 +292,7 @@ export function PatientsBedsPage() {
   }
 
   async function handleLogout() {
-    await logout();
+    if (!(await logout())) return;
     navigate('/login', { replace: true });
   }
 

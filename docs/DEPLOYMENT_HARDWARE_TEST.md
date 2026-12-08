@@ -5,7 +5,7 @@
 ```text
 ESP32 Hardware
    ↓ (Wi-Fi / Internet / HTTPS)
-Public HTTPS Railway Backend (Node.js + Express + WebSocket)
+Public HTTPS Railway Service (React site + Express API + WebSocket)
    ↓
 Persistent SQLite Volume (/data/sentinel_ward.db)
    ↓
@@ -18,9 +18,9 @@ Railway container filesystems are ephemeral on restarts and redeploys. Therefore
 
 ## Railway Configuration Files
 
-- [Dockerfile](../Dockerfile) — Builds the Node.js 22 image containing only `backend/` production dependencies (`npm ci --omit=dev`), `backend/src/`, and `database/migrations/`, creates `/data`, and runs `node src/server.js`.
+- [Dockerfile](../Dockerfile) — Builds the React site in a Node.js 24 build stage and serves it from the same HTTPS origin as the Express API and WebSocket. The runtime includes the backend dependencies, migrations and compiled web assets.
 - [railway.toml](../railway.toml) — Configures Railway `DOCKERFILE` builder, `/api/health` health check, `ON_FAILURE` restart policy, and `numReplicas = 1` (required for single-writer SQLite volume safety).
-- [.dockerignore](../.dockerignore) — Excludes `.env`, local DBs, `node_modules`, `web/`, `mobile/`, and `firmware/` from the container build context.
+- [.dockerignore](../.dockerignore) — Excludes local environment files, databases, dependencies, mobile sources, and firmware from the container build context.
 
 ---
 
@@ -34,8 +34,6 @@ HOST=0.0.0.0
 DATABASE_PATH=/data/sentinel_ward.db
 JWT_SECRET=<strong-random-secret>
 JWT_EXPIRES_IN=8h
-DEVICE_INGEST_TOKEN=<strong-random-secret>
-CORS_ORIGIN=<frontend-origin-later>
 TELEMETRY_STALE_SECONDS=30
 ```
 
@@ -63,12 +61,12 @@ TELEMETRY_STALE_SECONDS=30
    - Set **Mount Path** to: `/data`
    - Ensure `numReplicas` stays `1` (already configured in `railway.toml`).
 4. **Add Environment Variables**:
-   - In **Service → Variables**, add `NODE_ENV`, `HOST`, `DATABASE_PATH=/data/sentinel_ward.db`, `JWT_SECRET`, `JWT_EXPIRES_IN=8h`, `DEVICE_INGEST_TOKEN`, `CORS_ORIGIN`, and `TELEMETRY_STALE_SECONDS=30`.
+   - In **Service → Variables**, add `NODE_ENV`, `HOST`, `DATABASE_PATH=/data/sentinel_ward.db`, `JWT_SECRET`, `JWT_EXPIRES_IN=8h`, and `TELEMETRY_STALE_SECONDS=30`.
 5. **Generate Public HTTPS Domain**:
    - Open **Service → Settings → Networking → Public Networking → Generate Domain**.
-   - Railway provisions a public HTTPS URL: `https://<your-railway-domain>`.
+   - Railway provisions a public HTTPS URL. Open that URL in the browser for the nurse dashboard. Browser cookies require the site, `/api`, and `/ws` on a common origin. A separate frontend host needs same-origin forwarding for both backend paths.
 6. **Verify Health Endpoint**:
-   - Visit `https://<your-railway-domain>/api/health` and confirm HTTP `200`, `"ok": true`, `"connected": true`, and `"appliedMigrationsCount": 2`.
+   - Visit `https://<your-railway-domain>/api/health` and confirm HTTP `200` and `"ok": true`. Admins can check the migration count at `/api/health/details`.
 
 ---
 
@@ -79,9 +77,9 @@ TELEMETRY_STALE_SECONDS=30
    ADMIN_USERNAME=<admin_user> ADMIN_PASSWORD=<strong_password> ADMIN_FULL_NAME="Ward Admin" node /app/backend/src/db/createAdmin.js
    ```
 2. Log in via `POST https://<your-railway-domain>/api/auth/login` to obtain an admin `Bearer` JWT.
-3. Register the ESP32 gateway (`POST /api/devices` with `deviceType: "esp32_gateway"`, e.g. `deviceUid: "ESP32-GW-01"`).
+3. Register the ESP32 gateway (`POST /api/devices` with `deviceType: "esp32_gateway"`, e.g. `deviceUid: "ESP32-GW-01"`). Set a unique random `ingestKey` for each gateway through this API, or rotate an existing key with `PATCH /api/devices/:id`.
 4. Register the Arduino Pro Mini node (`POST /api/devices` with `deviceType: "pro_mini_node"`, e.g. `deviceUid: "NODE-PM-01"`, linked via `parentGatewayId`).
-5. Register the test patient (`POST /api/patients` with `assignedDeviceId` referencing `NODE-PM-01`).
+5. Register the test patient (`POST /api/patients` with `assignedDeviceId` referencing the sensor node’s numeric ID). The gateway must send that sensor node’s UID with each reading.
 
 ---
 
@@ -90,6 +88,6 @@ TELEMETRY_STALE_SECONDS=30
 Keep Wi-Fi and ingest credentials in an untracked local header (e.g., `firmware/esp32_gateway/secrets.h`, ignored by `.gitignore`):
 - **Wi-Fi SSID & Password**: Local Wi-Fi on the tester's laptop/hotspot
 - **Telemetry URL**: `https://<your-railway-domain>/api/telemetry/ingest`
-- **Auth Header**: `X-Device-Token: <DEVICE_INGEST_TOKEN>`
+- **Auth Header**: `X-Device-Token: <registered gateway ingestKey>`
 - **Gateway UID**: `ESP32-GW-01`
 - **Payload**: `{ "gatewayUid": "ESP32-GW-01", "nodeUid": "NODE-PM-01", "heartRate": <bpm>, "spo2": <percent> }`
