@@ -56,7 +56,7 @@ export function derivePatientDisplayStatus(
   const latestVital = patient?.latestVital || null;
   const staleOrMissing = isTelemetryStale(latestVital, staleAfterSeconds, nowMs);
 
-  if (hasCriticalAlert || latestVital?.clinicalStatus === 'abnormal') {
+  if (hasCriticalAlert) {
     return 'critical';
   }
 
@@ -69,6 +69,10 @@ export function derivePatientDisplayStatus(
     )
   ) {
     return 'no_signal';
+  }
+
+  if (latestVital.clinicalStatus === 'abnormal') {
+    return 'critical';
   }
 
   if (patientAlerts.length > 0) {

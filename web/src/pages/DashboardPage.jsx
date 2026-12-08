@@ -15,7 +15,7 @@ import {
   fetchActivePatients,
   fetchRecentVitals,
 } from '../services/wardService.js';
-import { derivePatientDisplayStatus, formatRelativeTime } from '../utils/wardStatus.js';
+import { derivePatientDisplayStatus, formatRelativeTime, isTelemetryStale } from '../utils/wardStatus.js';
 
 const MAX_SPARKLINE_POINTS = 14;
 
@@ -247,7 +247,7 @@ export function DashboardPage() {
     let monitoring = 0;
     let noSignal = 0;
     for (const row of patientDisplayRows) {
-      if (row.displayStatus === 'no_signal') {
+      if (row.displayStatus === 'no_signal' || isTelemetryStale(row.patient.latestVital, staleAfterSeconds, nowMs)) {
         noSignal += 1;
       } else {
         monitoring += 1;
@@ -260,7 +260,7 @@ export function DashboardPage() {
       noSignal,
       reporting: monitoring,
     };
-  }, [patientDisplayRows, patients.length, alerts.length]);
+  }, [patientDisplayRows, patients.length, alerts.length, staleAfterSeconds, nowMs]);
 
   const wardLabel = useMemo(() => {
     const wards = Array.from(new Set(patients.map((p) => p.ward).filter(Boolean)));

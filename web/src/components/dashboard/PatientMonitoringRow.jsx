@@ -1,4 +1,4 @@
-import { formatRelativeTime } from '../../utils/wardStatus.js';
+import { formatRelativeTime, isTelemetryStale } from '../../utils/wardStatus.js';
 import { VitalSparkline } from './VitalSparkline.jsx';
 
 function StatusBadge({ status, signalMode }) {
@@ -41,7 +41,8 @@ export function PatientMonitoringRow({
   nowMs = Date.now(),
 }) {
   const latestVital = patient.latestVital;
-  const isNoSignal = displayStatus === 'no_signal';
+  const isNoSignal =
+    displayStatus === 'no_signal' || isTelemetryStale(latestVital, staleAfterSeconds, nowMs);
 
   const hasStaleAlert = patientAlerts.some((a) => a.alertType === 'telemetry_stale');
   const recordedAgeSec = latestVital?.recordedAt
