@@ -617,3 +617,59 @@ test('Ward scope separates nurse access and telemetry requires a uniquely keyed 
     await srv.cleanup();
   }
 });
+
+test('Admin hardware-bed registration is atomic and safe to retry', async () => {
+  const srv = await startIsolatedServer();
+  const endpoint = '/api/patients/hardware-bed';
+  try {
+    const login = await srv.request('/api/auth/login', {
+      method: 'POST', body: { username: 'sec_admin', password: srv.adminPassword },
+    });
+    assert.equal(login.status, 200);
+    const admin = login.json.token;
+    const nursePassword = crypto.randomBytes(16).toString('hex');
+    const nurse = await srv.request('/api/users', {
+      method: 'POST', token: admin,
+      body: { username: 'bed_setup_nurse', password: nursePassword, fullName: 'Fixture Nurse', role: 'nurse' },
+    });
+    assert.equal(nurse.status, 201);
+    const nurseLogin = await srv.request('/api/auth/login', {
+      method: 'POST', body: { username: 'bed_setup_nurse', password: nursePassword },
+    });
+    assert.equal(nurseLogin.status, 200);
+
+    const gateway = await srv.request('/api/devices', {
+      method: 'POST', token: admin,
+      body: { deviceUid: 'BED-GATEWAY', deviceName: 'Fixture gateway', deviceType: 'esp32_gateway' },
+    });
+    assert.equal(gateway.status, 201);
+    const body = {
+      gatewayId: gateway.json.device.id,
+      nodeUid: 'BED-NODE-02',
+      patientCode: 'FIXTURE-09',
+      fullName: 'Fixture Bed Patient',
+      ward: 'Ward Setup',
+      bedNumber: 'B-09',
+    };
+    assert.equal((await srv.request(endpoint, { method: 'POST', token: nurseLogin.json.token, body })).status, 403);
+    const first = await srv.request(endpoint, { method: 'POST', token: admin, body });
+    assert.equal(first.status, 201);
+    assert.equal(first.json.patient.bedNumber, 'B-09');
+    assert.equal(first.json.patient.assignedDeviceId, first.json.device.id);
+    assert.equal(first.json.device.parentGatewayId, body.gatewayId);
+
+    const retry = await srv.request(endpoint, { method: 'POST', token: admin, body });
+    assert.equal(retry.status, 200);
+    assert.equal(retry.json.patient.id, first.json.patient.id);
+
+    const occupied = await srv.request(endpoint, {
+      method: 'POST', token: admin,
+      body: { ...body, nodeUid: 'BED-UNSAVED-NODE', patientCode: 'FIXTURE-OTHER' },
+    });
+    assert.equal(occupied.status, 409);
+    const devices = await srv.request('/api/devices', { token: admin });
+    assert.equal(devices.json.devices.some((device) => device.deviceUid === 'BED-UNSAVED-NODE'), false);
+  } finally {
+    await srv.cleanup();
+  }
+});

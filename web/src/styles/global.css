@@ -6098,3 +6098,57 @@ body,
     padding: 2px;
   }
 }
+
+.pb-add-hardware-bed {
+  margin-inline-start: auto;
+  flex-shrink: 0;
+}
+
+.hardware-bed-dialog {
+  width: min(520px, calc(100% - 32px));
+  padding: 0;
+  margin: auto;
+}
+
+.hardware-bed-dialog:not([open]) {
+  display: none;
+}
+
+.hardware-bed-dialog::backdrop {
+  background: rgba(8, 24, 40, 0.55);
+}
+
+.hardware-bed-form {
+  overflow: auto;
+}
+
+.hardware-bed-form fieldset {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.hardware-bed-form label {
+  display: grid;
+  gap: 5px;
+}
+
+.hardware-bed-form input,
+.hardware-bed-form select {
+  min-width: 0;
+  padding: 8px 10px;
+  color: inherit;
+  background: #fff;
+  border: 1px solid #dfd7cc;
+  border-radius: 7px;
+  font: inherit;
+}
+
+@media (max-width: 480px) {
+  .hardware-bed-form fieldset {
+    grid-template-columns: 1fr;
+  }
+}

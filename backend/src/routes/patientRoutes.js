@@ -15,6 +15,7 @@ import {
   updatePatient,
   updatePatientStatus,
 } from '../services/patientService.js';
+import { provisionHardwareBed } from '../services/hardwareBedService.js';
 import { listVitals } from '../services/vitalsService.js';
 
 function assertScopedPatientWrite(req) {
@@ -56,6 +57,23 @@ export function createPatientRouter() {
     assertWardAccess(req.wardScope, patient.ward);
     res.status(200).json({ ok: true, patient });
   });
+
+  router.post(
+    '/hardware-bed',
+    requireRole('admin'),
+    validateRequest('body', {
+      gatewayId: { required: true, type: 'integer', min: 1 },
+      nodeUid: { required: true, type: 'string', min: 2, max: 80 },
+      patientCode: { required: true, type: 'string', min: 1, max: 64 },
+      fullName: { required: true, type: 'string', min: 2, max: 120 },
+      ward: { required: true, type: 'string', min: 1, max: 80 },
+      bedNumber: { required: true, type: 'string', min: 1, max: 32 },
+    }),
+    (req, res) => {
+      const result = provisionHardwareBed(req.body, { userId: req.user.id, ipAddress: req.ip });
+      res.status(result.created ? 201 : 200).json({ ok: true, ...result });
+    }
+  );
 
   router.post(
     '/',

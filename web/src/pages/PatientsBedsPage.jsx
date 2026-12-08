@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { DashboardSidebar } from '../components/dashboard/DashboardSidebar.jsx';
 import { DashboardTopbar } from '../components/dashboard/DashboardTopbar.jsx';
+import { AddHardwareBedDialog } from '../components/patients/AddHardwareBedDialog.jsx';
 import { PatientBedDetailsTable } from '../components/patients/PatientBedDetailsTable.jsx';
 import { PatientsSummaryCards } from '../components/patients/PatientsSummaryCards.jsx';
 import { WardBedOverviewGrid } from '../components/patients/WardBedOverviewGrid.jsx';
@@ -36,6 +37,7 @@ export function PatientsBedsPage() {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [navNotice, setNavNotice] = useState('');
+  const [hardwareBedForm, setHardwareBedForm] = useState(null);
 
   const loadData = useCallback(async () => {
     setIsLoading(true);
@@ -143,6 +145,28 @@ export function PatientsBedsPage() {
       },
     });
   }, []);
+
+  const availableGateways = devices.filter(
+    (device) => device.deviceType === 'esp32_gateway' &&
+      !['maintenance', 'decommissioned'].includes(device.status)
+  );
+
+  function openHardwareBedForm() {
+    setHardwareBedForm({
+      gatewayId: availableGateways.length === 1 ? availableGateways[0].id : '',
+      ward: selectedWard === 'all' ? '' : selectedWard,
+    });
+  }
+
+  function handleHardwareBedAdded(patient) {
+    setHardwareBedForm(null);
+    setSelectedWard(patient.ward);
+    setSearchQuery('');
+    setViewMode('bed');
+    setPage(1);
+    setNavNotice('Bed ' + patient.bedNumber + ' registered.');
+    loadData();
+  }
 
   const wards = useMemo(() => {
     return Array.from(new Set(patients.map((p) => p.ward).filter(Boolean))).sort((a, b) =>
@@ -324,11 +348,25 @@ export function PatientsBedsPage() {
             <div className="dash-page-header__title-row">
               <span className="dash-page-header__bar" aria-hidden="true" />
               <h1 className="dash-page-header__title">Patients &amp; Beds</h1>
+              {user?.role === 'admin' && (
+                <button type="button" className="dash-btn-ack pb-add-hardware-bed" onClick={openHardwareBedForm} disabled={isLoading || availableGateways.length === 0}>
+                  Add Hardware Bed
+                </button>
+              )}
             </div>
             <p className="dash-page-header__subtitle">
               Manage ward occupancy, bed status and connected patients
             </p>
           </div>
+
+          {user?.role === 'admin' && hardwareBedForm && (
+            <AddHardwareBedDialog
+              gateways={availableGateways}
+              initialValues={hardwareBedForm}
+              onAdded={handleHardwareBedAdded}
+              onClose={() => setHardwareBedForm(null)}
+            />
+          )}
 
           {navNotice && (
             <div className="dash-notice" role="status">

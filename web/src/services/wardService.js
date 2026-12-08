@@ -12,6 +12,10 @@ export function fetchDevices(limit = 200) {
   return apiRequest(`/api/devices?limit=${limit}`);
 }
 
+export function addHardwareBed(values) {
+  return apiRequest('/api/patients/hardware-bed', { method: 'POST', body: values });
+}
+
 export function fetchPatientDetails(patientId) {
   return apiRequest(`/api/patients/${patientId}`);
 }
