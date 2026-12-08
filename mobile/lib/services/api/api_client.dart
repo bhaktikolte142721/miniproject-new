@@ -111,19 +111,15 @@ class ApiClient {
       queryParameters: _normalizeQueryParams(queryParameters),
     );
 
-    final headers = <String, String>{
-      'Accept': 'application/json',
-    };
+    final headers = <String, String>{'Accept': 'application/json'};
 
     if (body != null) {
       headers['Content-Type'] = 'application/json';
     }
 
-    if (authenticated) {
-      final token = await tokenStorage.getToken();
-      if (token != null && token.isNotEmpty) {
-        headers['Authorization'] = 'Bearer $token';
-      }
+    final token = authenticated ? await tokenStorage.getToken() : null;
+    if (token != null && token.isNotEmpty) {
+      headers['Authorization'] = 'Bearer $token';
     }
 
     final encodedBody = body != null ? jsonEncode(body) : null;
@@ -144,16 +140,28 @@ class ApiClient {
     } on SocketException {
       throw const ApiException(
         kind: ApiErrorKind.network,
-        message: 'Unable to reach the monitoring server. Check network connection.',
+        message:
+            'Unable to reach the monitoring server. Check network connection.',
       );
     } on http.ClientException {
       throw const ApiException(
         kind: ApiErrorKind.network,
-        message: 'Network error occurred while contacting the monitoring server.',
+        message:
+            'Network error occurred while contacting the monitoring server.',
       );
     }
 
+    if (response.statusCode == 401) {
+      await _invalidateSession(token);
+    }
+
     final decoded = _decodeJsonMap(response.body, response.statusCode);
+    final error = decoded['error'];
+    if (response.statusCode == 403 &&
+        error is Map<String, dynamic> &&
+        error['code'] == 'USER_INACTIVE') {
+      await _invalidateSession(token);
+    }
 
     if (response.statusCode >= 200 && response.statusCode < 300) {
       if (decoded['ok'] == false) {
@@ -162,12 +170,17 @@ class ApiClient {
       return decoded;
     }
 
-    if (response.statusCode == 401 && authenticated) {
-      await tokenStorage.clearToken();
-      onUnauthorized?.call();
-    }
-
     throw _buildHttpException(response.statusCode, decoded);
+  }
+
+  Future<void> _invalidateSession(String? token) async {
+    if (token == null ||
+        token.isEmpty ||
+        await tokenStorage.getToken() != token) {
+      return;
+    }
+    await tokenStorage.clearToken();
+    onUnauthorized?.call();
   }
 
   Future<http.Response> _executeRequest({
@@ -175,24 +188,14 @@ class ApiClient {
     required Uri uri,
     required Map<String, String> headers,
     String? encodedBody,
-  }) {
-    switch (method) {
-      case 'GET':
-        return _httpClient.get(uri, headers: headers);
-      case 'POST':
-        return _httpClient.post(uri, headers: headers, body: encodedBody);
-      case 'PATCH':
-        return _httpClient.patch(uri, headers: headers, body: encodedBody);
-      case 'PUT':
-        return _httpClient.put(uri, headers: headers, body: encodedBody);
-      case 'DELETE':
-        return _httpClient.delete(uri, headers: headers);
-      default:
-        throw ApiException(
-          kind: ApiErrorKind.unexpected,
-          message: 'Unsupported HTTP method: $method',
-        );
-    }
+  }) async {
+    // The deployed API responds on the configured origin. Keep credentials and
+    // request bodies out of redirects, including redirects to another scheme.
+    final request = http.Request(method, uri)
+      ..followRedirects = false
+      ..headers.addAll(headers);
+    if (encodedBody != null) request.body = encodedBody;
+    return http.Response.fromStream(await _httpClient.send(request));
   }
 
   Map<String, String>? _normalizeQueryParams(Map<String, dynamic>? raw) {
@@ -246,9 +249,9 @@ class ApiClient {
       final rawDetails = errorNode['details'];
       final List<ApiFieldError> details = rawDetails is List
           ? rawDetails
-              .whereType<Map<String, dynamic>>()
-              .map(ApiFieldError.fromJson)
-              .toList()
+                .whereType<Map<String, dynamic>>()
+                .map(ApiFieldError.fromJson)
+                .toList()
           : const [];
 
       return ApiException.fromHttpStatus(

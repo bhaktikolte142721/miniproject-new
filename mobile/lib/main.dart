@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+
 import 'core/config/api_config.dart';
 import 'core/routing/app_router.dart';
 import 'core/routing/app_routes.dart';
@@ -54,8 +57,9 @@ class SentinelWardApp extends StatefulWidget {
 class _SentinelWardAppState extends State<SentinelWardApp>
     with WidgetsBindingObserver {
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
-  late final ValueNotifier<ApiUser?> _currentUser =
-      ValueNotifier<ApiUser?>(widget.initialUser);
+  late final ValueNotifier<ApiUser?> _currentUser = ValueNotifier<ApiUser?>(
+    widget.initialUser,
+  );
   ApiClient? _ownedClient;
   RealtimeClient? _ownedRealtimeClient;
   AlarmController? _ownedAlarmController;
@@ -74,17 +78,19 @@ class _SentinelWardAppState extends State<SentinelWardApp>
     final bool isWidgetTest = WidgetsBinding.instance.runtimeType
         .toString()
         .contains('Test');
-    _realtimeEnabled = widget.enableRealtime ??
+    _realtimeEnabled =
+        widget.enableRealtime ??
         (widget.realtimeClient != null ||
             widget.alarmController != null ||
             !isWidgetTest);
 
-    final ApiConfig apiConfig = widget.apiClient?.config ??
-        ApiConfig.fromEnvironment();
+    final ApiConfig apiConfig =
+        widget.apiClient?.config ?? ApiConfig.fromEnvironment();
     final TokenStorage tokenStorage =
         widget.apiClient?.tokenStorage ?? SecureTokenStorage();
 
-    final ApiClient sharedClient = widget.apiClient ??
+    final ApiClient sharedClient =
+        widget.apiClient ??
         ApiClient(
           config: apiConfig,
           tokenStorage: tokenStorage,
@@ -94,11 +100,9 @@ class _SentinelWardAppState extends State<SentinelWardApp>
       _ownedClient = sharedClient;
     }
 
-    _authApiService = widget.authApiService ??
-        AuthApiService(
-          client: sharedClient,
-          tokenStorage: tokenStorage,
-        );
+    _authApiService =
+        widget.authApiService ??
+        AuthApiService(client: sharedClient, tokenStorage: tokenStorage);
     _patientsApiService =
         widget.patientsApiService ?? PatientsApiService(sharedClient);
     _vitalsApiService =
@@ -108,16 +112,15 @@ class _SentinelWardAppState extends State<SentinelWardApp>
     _activityApiService =
         widget.activityApiService ?? ActivityApiService(sharedClient);
 
-    final RealtimeClient realtimeClient = widget.realtimeClient ??
-        RealtimeClient(
-          config: apiConfig,
-          tokenStorage: tokenStorage,
-        );
+    final RealtimeClient realtimeClient =
+        widget.realtimeClient ??
+        RealtimeClient(config: apiConfig, tokenStorage: tokenStorage);
     if (widget.realtimeClient == null) {
       _ownedRealtimeClient = realtimeClient;
     }
 
-    _alarmController = widget.alarmController ??
+    _alarmController =
+        widget.alarmController ??
         AlarmController(
           alertsApiService: _alertsApiService,
           realtimeClient: realtimeClient,
@@ -132,10 +135,25 @@ class _SentinelWardAppState extends State<SentinelWardApp>
   }
 
   void _handleUnauthorized() {
+    if (!mounted || _currentUser.value == null) return;
     _currentUser.value = null;
     if (_realtimeEnabled) {
-      _alarmController.stopSession();
+      unawaited(_alarmController.stopSession());
     }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _currentUser.value != null) return;
+      final navigator = _navigatorKey.currentState;
+      if (navigator != null) {
+        unawaited(
+          navigator.pushNamedAndRemoveUntil<void>(
+            AppRoutes.login,
+            (route) => false,
+          ),
+        );
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   @override
@@ -203,9 +221,9 @@ class _SentinelWardAppState extends State<SentinelWardApp>
         onGenerateInitialRoutes: (String initialRouteName) {
           final String requestedRoute =
               (initialRouteName == Navigator.defaultRouteName ||
-                      initialRouteName.trim().isEmpty)
-                  ? widget.initialRoute
-                  : initialRouteName;
+                  initialRouteName.trim().isEmpty)
+              ? widget.initialRoute
+              : initialRouteName;
           return <Route<dynamic>>[
             _buildRoute(RouteSettings(name: requestedRoute)),
           ];

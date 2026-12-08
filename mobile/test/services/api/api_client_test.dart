@@ -10,20 +10,21 @@ import 'package:sentinel_ward_mobile/services/api/api_exception.dart';
 import 'package:sentinel_ward_mobile/services/api/token_storage.dart';
 
 void main() {
-  test('TokenStorage saves, retrieves, trims, and clears tokens cleanly',
-      () async {
-    final storage = InMemoryTokenStorage();
-    expect(await storage.getToken(), isNull);
+  test(
+    'TokenStorage saves, retrieves, trims, and clears tokens cleanly',
+    () async {
+      final storage = InMemoryTokenStorage();
+      expect(await storage.getToken(), isNull);
 
-    await storage.saveToken('  jwt-token-123  ');
-    expect(await storage.getToken(), 'jwt-token-123');
+      await storage.saveToken('  jwt-token-123  ');
+      expect(await storage.getToken(), 'jwt-token-123');
 
-    await storage.clearToken();
-    expect(await storage.getToken(), isNull);
-  });
+      await storage.clearToken();
+      expect(await storage.getToken(), isNull);
+    },
+  );
 
-  test('ApiClient attaches Bearer token on authenticated calls and omits it when unauthenticated',
-      () async {
+  test('ApiClient attaches Bearer token on authenticated calls and omits it when unauthenticated', () async {
     final storage = InMemoryTokenStorage();
     await storage.saveToken('secret-jwt');
 
@@ -33,10 +34,7 @@ void main() {
     final mockClient = MockClient((request) async {
       if (request.url.path == '/api/patients') {
         observedAuthHeader = request.headers['Authorization'];
-        return http.Response(
-          jsonEncode({'ok': true, 'patients': []}),
-          200,
-        );
+        return http.Response(jsonEncode({'ok': true, 'patients': []}), 200);
       }
       unauthenticatedHeader = request.headers['Authorization'];
       return http.Response(jsonEncode({'ok': true}), 200);
@@ -55,8 +53,7 @@ void main() {
     expect(unauthenticatedHeader, isNull);
   });
 
-  test('ApiClient clears token, triggers callback, and throws unauthorized ApiException on 401',
-      () async {
+  test('ApiClient clears token, triggers callback, and throws unauthorized ApiException on 401', () async {
     final storage = InMemoryTokenStorage();
     await storage.saveToken('expired-jwt');
     var unauthorizedCallbackFired = false;
@@ -88,7 +85,11 @@ void main() {
             .having((e) => e.kind, 'kind', ApiErrorKind.unauthorized)
             .having((e) => e.statusCode, 'statusCode', 401)
             .having((e) => e.code, 'code', 'INVALID_TOKEN')
-            .having((e) => e.message, 'message', 'Authentication token expired'),
+            .having(
+              (e) => e.message,
+              'message',
+              'Authentication token expired',
+            ),
       ),
     );
 
@@ -96,8 +97,74 @@ void main() {
     expect(unauthorizedCallbackFired, isTrue);
   });
 
-  test('ApiClient maps 403, 400 validation details, 404, 409, 422, and 500 without clearing token',
-      () async {
+  test(
+    'A malformed 401 and a disabled-account 403 invalidate the active session',
+    () async {
+      final storage = InMemoryTokenStorage();
+      final responses = [
+        http.Response('<html>unauthorized</html>', 401),
+        http.Response(
+          jsonEncode({
+            'error': {'code': 'USER_INACTIVE', 'message': 'User inactive'},
+          }),
+          403,
+        ),
+      ];
+      var invalidations = 0;
+      final client = ApiClient(
+        config: const ApiConfig.production(),
+        tokenStorage: storage,
+        httpClient: MockClient((request) async {
+          expect(request.followRedirects, isFalse);
+          return responses.removeAt(0);
+        }),
+        onUnauthorized: () => invalidations++,
+      );
+      addTearDown(client.close);
+
+      for (final status in [401, 403]) {
+        await storage.saveToken('session-$status');
+        await expectLater(
+          client.get('/patients'),
+          throwsA(
+            isA<ApiException>().having(
+              (error) => error.statusCode,
+              'statusCode',
+              status,
+            ),
+          ),
+        );
+        expect(await storage.getToken(), isNull);
+      }
+      expect(invalidations, 2);
+    },
+  );
+
+  test(
+    'An unauthorized response for an older token preserves a newer sign-in',
+    () async {
+      final storage = InMemoryTokenStorage();
+      await storage.saveToken('old-session');
+      var invalidated = false;
+      final client = ApiClient(
+        config: const ApiConfig.production(),
+        tokenStorage: storage,
+        httpClient: MockClient((request) async {
+          expect(request.headers['Authorization'], 'Bearer old-session');
+          await storage.saveToken('new-session');
+          return http.Response('{"error":{"code":"INVALID_TOKEN"}}', 401);
+        }),
+        onUnauthorized: () => invalidated = true,
+      );
+      addTearDown(client.close);
+
+      await expectLater(client.get('/patients'), throwsA(isA<ApiException>()));
+      expect(await storage.getToken(), 'new-session');
+      expect(invalidated, isFalse);
+    },
+  );
+
+  test('ApiClient maps 403, 400 validation details, 404, 409, 422, and 500 without clearing token', () async {
     final storage = InMemoryTokenStorage();
     await storage.saveToken('nurse-jwt');
 
@@ -105,7 +172,9 @@ void main() {
       return ApiClient(
         config: const ApiConfig.local(),
         tokenStorage: storage,
-        httpClient: MockClient((_) async => http.Response(jsonEncode(body), status)),
+        httpClient: MockClient(
+          (_) async => http.Response(jsonEncode(body), status),
+        ),
       );
     }
 
@@ -113,7 +182,10 @@ void main() {
     await expectLater(
       () => buildWithStatus(403, {
         'ok': false,
-        'error': {'code': 'FORBIDDEN_ROLE', 'message': 'Insufficient role permissions'},
+        'error': {
+          'code': 'FORBIDDEN_ROLE',
+          'message': 'Insufficient role permissions',
+        },
       }).get('/users'),
       throwsA(
         isA<ApiException>()
@@ -149,7 +221,13 @@ void main() {
         'ok': false,
         'error': {'code': 'ALERT_NOT_FOUND', 'message': 'Alert not found'},
       }).get('/alerts/999'),
-      throwsA(isA<ApiException>().having((e) => e.kind, 'kind', ApiErrorKind.notFound)),
+      throwsA(
+        isA<ApiException>().having(
+          (e) => e.kind,
+          'kind',
+          ApiErrorKind.notFound,
+        ),
+      ),
     );
 
     // 409 Conflict
@@ -158,7 +236,13 @@ void main() {
         'ok': false,
         'error': {'code': 'BED_OCCUPIED', 'message': 'Bed already occupied'},
       }).post('/patients', body: {}),
-      throwsA(isA<ApiException>().having((e) => e.kind, 'kind', ApiErrorKind.conflict)),
+      throwsA(
+        isA<ApiException>().having(
+          (e) => e.kind,
+          'kind',
+          ApiErrorKind.conflict,
+        ),
+      ),
     );
 
     // 422 Validation
@@ -167,7 +251,13 @@ void main() {
         'ok': false,
         'error': {'code': 'UNPROCESSABLE', 'message': 'Validation error'},
       }).post('/patients', body: {}),
-      throwsA(isA<ApiException>().having((e) => e.kind, 'kind', ApiErrorKind.validation)),
+      throwsA(
+        isA<ApiException>().having(
+          (e) => e.kind,
+          'kind',
+          ApiErrorKind.validation,
+        ),
+      ),
     );
 
     // 500 Server Error
@@ -176,25 +266,35 @@ void main() {
         'ok': false,
         'error': {'code': 'INTERNAL_ERROR', 'message': 'Server failure'},
       }).get('/health', authenticated: false),
-      throwsA(isA<ApiException>().having((e) => e.kind, 'kind', ApiErrorKind.serverError)),
+      throwsA(
+        isA<ApiException>().having(
+          (e) => e.kind,
+          'kind',
+          ApiErrorKind.serverError,
+        ),
+      ),
     );
   });
 
-  test('ApiClient handles malformed JSON, timeouts, and network SocketExceptions cleanly',
-      () async {
+  test('ApiClient handles malformed JSON, timeouts, and network SocketExceptions cleanly', () async {
     final storage = InMemoryTokenStorage();
 
     final malformedClient = ApiClient(
       config: const ApiConfig.local(),
       tokenStorage: storage,
-      httpClient: MockClient((_) async => http.Response('<html>not-json</html>', 200)),
+      httpClient: MockClient(
+        (_) async => http.Response('<html>not-json</html>', 200),
+      ),
     );
 
     await expectLater(
       () => malformedClient.get('/health', authenticated: false),
       throwsA(
-        isA<ApiException>()
-            .having((e) => e.kind, 'kind', ApiErrorKind.malformedResponse),
+        isA<ApiException>().having(
+          (e) => e.kind,
+          'kind',
+          ApiErrorKind.malformedResponse,
+        ),
       ),
     );
 
@@ -217,7 +317,9 @@ void main() {
     final networkClient = ApiClient(
       config: const ApiConfig.local(),
       tokenStorage: storage,
-      httpClient: MockClient((_) => throw const SocketException('Connection refused')),
+      httpClient: MockClient(
+        (_) => throw const SocketException('Connection refused'),
+      ),
     );
 
     await expectLater(

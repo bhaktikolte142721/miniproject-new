@@ -42,8 +42,18 @@ Future<RealtimeChannel> _defaultRealtimeConnector(
   Uri uri,
   Map<String, String> headers,
 ) async {
-  final socket = await WebSocket.connect(uri.toString(), headers: headers)
-      .timeout(const Duration(seconds: 10));
+  final pendingSocket = WebSocket.connect(uri.toString(), headers: headers);
+  final socket = await pendingSocket.timeout(
+    const Duration(seconds: 10),
+    onTimeout: () {
+      unawaited(
+        pendingSocket.then<void>((lateSocket) async {
+          await _IoRealtimeChannel(lateSocket).close();
+        }, onError: (Object _) {}),
+      );
+      throw TimeoutException('WebSocket connection timed out.');
+    },
+  );
   socket.pingInterval = const Duration(seconds: 25);
   return _IoRealtimeChannel(socket);
 }
@@ -71,8 +81,8 @@ class RealtimeClient {
 
   final ValueNotifier<RealtimeConnectionStatus> _status =
       ValueNotifier<RealtimeConnectionStatus>(
-    RealtimeConnectionStatus.disconnected,
-  );
+        RealtimeConnectionStatus.disconnected,
+      );
   final StreamController<RealtimeEvent> _eventsController =
       StreamController<RealtimeEvent>.broadcast();
 
@@ -113,13 +123,12 @@ class RealtimeClient {
     }
 
     final sub = _subscription;
+    final channel = _channel;
     _subscription = null;
+    _channel = null;
     if (sub != null) {
       await sub.cancel();
     }
-
-    final channel = _channel;
-    _channel = null;
     if (channel != null) {
       await channel.close();
     }
@@ -233,7 +242,9 @@ class RealtimeClient {
   void _handleIncomingMessage(dynamic raw) {
     if (_disposed || raw == null) return;
     try {
-      final String rawText = raw is String ? raw : utf8.decode(raw as List<int>);
+      final String rawText = raw is String
+          ? raw
+          : utf8.decode(raw as List<int>);
       final dynamic decoded = jsonDecode(rawText);
       if (decoded is! Map<String, dynamic>) return;
 
@@ -251,11 +262,9 @@ class RealtimeClient {
   }
 
   void _handleSocketClosed(RealtimeChannel closedChannel) {
-    if (identical(_channel, closedChannel)) {
-      _channel = null;
-      _subscription = null;
-    }
-    if (_disposed) return;
+    if (_disposed || !identical(_channel, closedChannel)) return;
+    _channel = null;
+    _subscription = null;
 
     _status.value = RealtimeConnectionStatus.disconnected;
     if (_shouldBeConnected) {
