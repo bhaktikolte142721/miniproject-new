@@ -1,6 +1,10 @@
 package com.sentinelward.sentinel_ward_mobile
 
 import android.content.Context
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.net.Uri
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -33,6 +37,28 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL_NAME)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "createPushAlarmChannel" -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            val channel = NotificationChannel(
+                                "sentinel_critical_alerts_v1",
+                                "Critical ward alerts",
+                                NotificationManager.IMPORTANCE_HIGH,
+                            )
+                            channel.description = "New critical alerts when SENTINEL-Ward is in the background"
+                            channel.lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+                            channel.enableVibration(true)
+                            val sound = resources.getResourceEntryName(R.raw.sentinel_critical_alarm)
+                            channel.setSound(
+                                Uri.parse("android.resource://$packageName/raw/$sound"),
+                                AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_ALARM)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                    .build(),
+                            )
+                            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+                        }
+                        result.success(null)
+                    }
                     "play" -> {
                         val assetPath = call.argument<String>("assetPath")
                         val volume = call.argument<Double>("volume") ?: 1.0

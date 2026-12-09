@@ -7,6 +7,7 @@ import { createDevSimulationRouter } from './devSimulationRoutes.js';
 import { createDeviceRouter } from './deviceRoutes.js';
 import { createHealthRouter } from './healthRoutes.js';
 import { createPatientRouter } from './patientRoutes.js';
+import { createPushRouter } from './pushRoutes.js';
 import { createTelemetryRouter } from './telemetryRoutes.js';
 import { createUserRouter } from './userRoutes.js';
 import { createVitalsRouter } from './vitalsRoutes.js';
@@ -18,6 +19,7 @@ export function createApiRouter({ getRealtime, getRealtimeClientCount }) {
   router.use('/auth', createAuthRouter({ getRealtime }));
   router.use('/users', createUserRouter({ getRealtime }));
   router.use('/patients', createPatientRouter());
+  router.use('/push', createPushRouter());
   router.use('/vitals', createVitalsRouter());
   router.use('/alerts', createAlertRouter({ getRealtime }));
   router.use('/activity', createActivityRouter());

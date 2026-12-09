@@ -3,6 +3,7 @@ import { getBrowserSession, isTrustedBrowserOrigin } from '../config/browserSess
 import { env } from '../config/env.js';
 import { getDatabase } from '../db/connection.js';
 import { verifyAccessToken } from './authService.js';
+import { sendCriticalPush } from './pushAlerts.js';
 
 export const REALTIME_EVENTS = Object.freeze({
   CONNECTION_ACK: 'connection_ack',
@@ -210,6 +211,11 @@ export function createRealtimeServer(httpServer, options = {}) {
   }
 
   function broadcast(eventType, payload) {
+    if (eventType === REALTIME_EVENTS.CRITICAL_ALARM && payload.alert?.severity === 'critical') {
+      sendCriticalPush(payload.alert).catch(() => {
+        console.warn('[push] Unable to send critical notification.');
+      });
+    }
     const message = JSON.stringify({
       type: eventType,
       payload,

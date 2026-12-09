@@ -178,10 +178,10 @@ test('End-to-end backend auth, RBAC, CRUD, telemetry, clinical logic, alerts, au
   assert.equal(adminHealthDetails.json.ok, true);
   assert.equal(adminHealthDetails.json.database.connected, true);
   assert.equal(adminHealthDetails.json.database.foreignKeysEnabled, true);
-  assert.equal(adminHealthDetails.json.database.appliedMigrationsCount, 3);
+  assert.equal(adminHealthDetails.json.database.appliedMigrationsCount, 4);
   assert.equal(
     adminHealthDetails.json.database.latestMigration,
-    '003_user_wards.sql'
+    '004_push_registrations.sql'
   );
   assert.equal('databasePath' in adminHealthDetails.json.database, false);
   assert.ok(adminHealthDetails.json.realtime);

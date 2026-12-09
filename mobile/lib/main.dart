@@ -15,6 +15,7 @@ import 'services/api/patients_api_service.dart';
 import 'services/api/token_storage.dart';
 import 'services/api/vitals_api_service.dart';
 import 'services/realtime/alarm_controller.dart';
+import 'services/realtime/push_alarm_registration.dart';
 import 'services/realtime/realtime_client.dart';
 import 'widgets/global_alarm_banner.dart';
 
@@ -69,6 +70,7 @@ class _SentinelWardAppState extends State<SentinelWardApp>
   late final AlertsApiService _alertsApiService;
   late final ActivityApiService _activityApiService;
   late final AlarmController _alarmController;
+  PushAlarmRegistration? _pushAlarms;
   late final bool _realtimeEnabled;
 
   @override
@@ -98,6 +100,12 @@ class _SentinelWardAppState extends State<SentinelWardApp>
         );
     if (widget.apiClient == null) {
       _ownedClient = sharedClient;
+    }
+    if (!isWidgetTest) {
+      _pushAlarms = PushAlarmRegistration(sharedClient);
+      if (widget.initialUser != null) {
+        unawaited(_pushAlarms?.sync(mayRequestPermission: false));
+      }
     }
 
     _authApiService =
@@ -158,6 +166,9 @@ class _SentinelWardAppState extends State<SentinelWardApp>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _currentUser.value != null) {
+      unawaited(_pushAlarms?.sync(mayRequestPermission: false));
+    }
     if (state == AppLifecycleState.resumed &&
         _realtimeEnabled &&
         _currentUser.value != null) {
@@ -170,6 +181,7 @@ class _SentinelWardAppState extends State<SentinelWardApp>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _ownedAlarmController?.dispose();
+    _pushAlarms?.dispose();
     _ownedRealtimeClient?.dispose();
     _ownedClient?.close();
     _currentUser.dispose();
@@ -188,6 +200,7 @@ class _SentinelWardAppState extends State<SentinelWardApp>
       alarmController: _realtimeEnabled ? _alarmController : null,
       onAuthenticated: (response) {
         _currentUser.value = response.user;
+        unawaited(_pushAlarms?.sync(mayRequestPermission: true));
         if (_realtimeEnabled) {
           _alarmController.startSession();
         }
